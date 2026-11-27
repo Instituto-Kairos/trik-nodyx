@@ -60,7 +60,9 @@ async function masteryLines(
     ? { progress: 'trik_character_weapon_progress',    catalog: 'trik_weapons',    item: 'weapon_id',    req: 'req_mastery' }
     : { progress: 'trik_character_knowledge_progress', catalog: 'trik_knowledges', item: 'knowledge_id', req: 'req_education' }
   const { rows } = await db.query(
-    `SELECT c.name, c.category, p.level, p.progress::float AS progress, pr.${sql.req} AS required
+    // Matéria (trik_028): requisito é da própria matéria, só no nível 1.
+    `SELECT c.name, c.category, p.level, p.progress::float AS progress,
+            ${kind === 'knowledge' ? 'CASE WHEN p.level = 1 THEN c.required_lessons END' : `pr.${sql.req}`} AS required
        FROM ${sql.progress} p
        JOIN ${sql.catalog} c ON c.id = p.${sql.item}
        LEFT JOIN trik_progression pr ON pr.type = $2 AND pr.level = p.level
@@ -114,7 +116,7 @@ async function summarize(characterId: string, name: string): Promise<CharacterSu
   }
   if (lv?.knowledge_name && Number(lv.req_knowledge_level) > 0) {
     requirements.push({
-      label: `${lv.knowledge_name} nível ${lv.req_knowledge_level}`,
+      label: `${lv.knowledge_name} concluída`,
       met:   Number(lv.knowledge_level) >= Number(lv.req_knowledge_level),
     })
   }

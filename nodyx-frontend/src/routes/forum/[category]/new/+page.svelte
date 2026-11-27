@@ -4,6 +4,8 @@
 	import { page } from '$app/state';
 	import type { ActionData, PageData } from './$types';
 	import NodyxEditor from '$lib/components/editor/NodyxEditor.svelte';
+	import ComposerInfo from '$lib/components/trik/ComposerInfo.svelte';
+	let newHtml = $state('');
 	import PollCreator from '$lib/components/PollCreator.svelte';
 	import { t } from '$lib/i18n';
 	import { luminance } from '$lib/shellTheme';
@@ -203,7 +205,9 @@
 			<NodyxEditor mentions customEmojis scramble={!!(data.user as { is_narrator?: boolean } | null)?.is_narrator} mentionCategory={finalCategoryId}
 				name="content"
 				placeholder={tFn('forum.message_placeholder')}
+				onchange={(h) => newHtml = h}
 			/>
+			<ComposerInfo html={newHtml} />
 		</div>
 
 		<!-- Tags multi-select -->

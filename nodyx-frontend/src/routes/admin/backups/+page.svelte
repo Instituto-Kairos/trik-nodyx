@@ -141,24 +141,49 @@
 	}
 
 	// ── Download ─────────────────────────────────────────────────────────────
+	let downloadingId = $state<string | null>(null);
+	let downloadPct   = $state<number | null>(null);
 	async function handleDownload(b: BackupRow) {
-		// We trigger a normal navigation so the browser handles the stream as
-		// a file download. The Authorization header can't be added on a plain
-		// <a> click, so we fetch + blob + anchor click.
-		const res = await fetch(`/api/v1/admin/backups/${b.id}/download`, {
-			headers: { Authorization: `Bearer ${getToken()}` },
-		});
-		if (!res.ok) { toast(tFn('abk.download_failed'), false); return; }
-		const blob = await res.blob();
-		const url  = URL.createObjectURL(blob);
-		const a    = document.createElement('a');
-		a.href     = url;
-		a.download = b.filename;
-		document.body.appendChild(a);
-		a.click();
-		document.body.removeChild(a);
-		URL.revokeObjectURL(url);
-		toast(tFn('abk.download_started'));
+		if (downloadingId) return;
+		downloadingId = b.id;
+		downloadPct = 0;
+		try {
+			const res = await fetch(`/api/v1/admin/backups/${b.id}/download`, {
+				headers: { Authorization: `Bearer ${getToken()}` },
+			});
+			if (!res.ok) {
+				const body = await res.json().catch(() => ({} as any));
+				toast(`${tFn('abk.download_failed')} (HTTP ${res.status}${body?.error ? ': ' + body.error : ''})`, false);
+				return;
+			}
+			const total  = Number(res.headers.get('Content-Length')) || 0;
+			const reader = res.body!.getReader();
+			const chunks: BlobPart[] = [];
+			let received = 0;
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				chunks.push(value);
+				received += value.length;
+				downloadPct = total ? Math.floor((received / total) * 100) : null;
+			}
+			const blob = new Blob(chunks, { type: 'application/gzip' });
+			const url  = URL.createObjectURL(blob);
+			const a    = document.createElement('a');
+			a.href     = url;
+			a.download = b.filename;
+			document.body.appendChild(a);
+			a.click();
+			document.body.removeChild(a);
+			setTimeout(() => URL.revokeObjectURL(url), 10_000);
+			toast(tFn('abk.download_started'));
+		} catch (e) {
+			console.error('backup download failed', e);
+			toast(`${tFn('abk.download_failed')} (${(e as Error).message})`, false);
+		} finally {
+			downloadingId = null;
+			downloadPct   = null;
+		}
 	}
 
 	// ── Verify ───────────────────────────────────────────────────────────────
@@ -420,11 +445,11 @@
 						</div>
 
 						<div class="flex items-center gap-1 shrink-0">
-							<button onclick={() => handleDownload(b)}
+							<button onclick={() => handleDownload(b)} disabled={downloadingId !== null}
 							        class="px-2.5 py-1.5 text-xs font-bold transition-colors"
 							        style="border:1px solid rgba(255,255,255,.08); color:#9ca3af"
 							        title={tFn('abk.download_title')}>
-								↓
+								{downloadingId === b.id ? (downloadPct !== null ? `${downloadPct}%` : '…') : '↓'}
 							</button>
 							<button onclick={() => handleVerify(b)} disabled={verifyingId === b.id}
 							        class="px-2.5 py-1.5 text-xs font-bold transition-colors disabled:opacity-50"

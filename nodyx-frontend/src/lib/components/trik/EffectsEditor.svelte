@@ -31,7 +31,8 @@
 		{ value: 'limite_diario', label: 'Aumenta teto diário (+)' },
 		{ value: 'anula_alerta', label: 'Anula alerta laranja' },
 		{ value: 'sensibilidade', label: 'Sensibilidade a alerta' },
-		{ value: 'espelho', label: 'Espelho' }
+		{ value: 'espelho', label: 'Espelho' },
+		{ value: 'narrativo', label: 'Apenas narrativo' }
 	];
 	const NUMERIC = ['multiplica', 'reduz_requisito', 'limite_diario'];
 	const ALERT = ['anula_alerta', 'sensibilidade'];
@@ -52,6 +53,7 @@
 	let conditionKind = $state('sempre');
 	let conditionValue = $state('');
 	let value = $state('');
+	let description = $state('');
 
 	const isNumeric = $derived(NUMERIC.includes(effectType));
 	const isAlert = $derived(ALERT.includes(effectType));
@@ -72,6 +74,7 @@
 			await update({ reset: false });
 			if (result.type === 'success') {
 				value = '';
+				description = '';
 				open = false;
 			}
 		};
@@ -110,7 +113,17 @@
 				{#each EFFECT_OPTIONS as o (o.value)}<option value={o.value}>{o.label}</option>{/each}
 			</select>
 
-			{#if isAlert}
+			{#if effectType === 'narrativo'}
+				<input
+					name="description"
+					bind:value={description}
+					required
+					maxlength="300"
+					placeholder="Descreva o efeito na história"
+					aria-label="Descrição"
+					class="{field} min-w-64 flex-1"
+				/>
+			{:else if isAlert}
 				<select name="alertKind" bind:value={alertKind} aria-label="Tipo de alerta" class={field}>
 					<option value="calor">Calor</option>
 					<option value="frio">Frio</option>

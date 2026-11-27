@@ -132,5 +132,6 @@ export function interestEffects(interests: CharacterInterest[]): TrikEffect[] {
     condition_kind:     'sempre',
     condition_value:    null,
     value:              String(INTEREST_REDUCTION[i.slot]),
+    description:        null,
   }))
 }

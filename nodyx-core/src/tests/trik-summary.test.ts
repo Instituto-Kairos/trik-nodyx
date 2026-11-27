@@ -64,7 +64,7 @@ describe('getPlayerSummary', () => {
     const [c] = await getPlayerSummary('u1')
     expect(c.requirements).toEqual([
       { label: 'Maestria nível 3 em qualquer arma', met: true },
-      { label: 'Alquimia nível 2', met: false },
+      { label: 'Alquimia concluída', met: false },
     ])
   })
 })

@@ -12,13 +12,13 @@
 import { parseScenePost, parseFooterTags, parseFooterMeta, stripTags } from './sceneParser'
 import { computeTraining, periodOf, type AlertOutcome } from './bonusEngine'
 import { dayAlerts, addDays, type Climate } from '../weather'
-import { matchCharacterByHeader, matchByHeader } from './matcher'
+import { matchCharacterByHeader, matchByHeader, explainHeaderMatch } from './matcher'
 import {
   calculateSceneXp, calculateTrainingSceneXp, calculateNarratorXp,
   applyPermit, permitMultiplier,
 } from './calc'
 import {
-  getPlayer, isXpThread, applySceneAward, revertSceneAward, listAwardedPostIdsByThread,
+  getPlayer, isXpThread, getCharactersWithTemplate, applySceneAward, revertSceneAward, listAwardedPostIdsByThread,
   getChannelPurposes, getOrCreateProgress, setSceneRejection, clearSceneRejection, NARRADOR,
   getCharacterOwnerUsername,
 } from '../../../models/trik'
@@ -394,4 +394,115 @@ export async function revertThreadScenes(threadId: string): Promise<void> {
   } catch (err) {
     console.warn('[trik:xp] revertThreadScenes error:', err)
   }
+}
+
+// ─── Prévia ao vivo (editor) ────────────────────────────────────────────────
+// Roda o MESMO caminho de processScenePost (parse → match → treino → passe),
+// mas só lendo: nada é gravado, nenhuma reação, nenhum aviso. O editor chama
+// com debounce enquanto o jogador escreve. É estimativa: outra cena postada
+// antes desta (mesmo dia in-game) muda o teto.
+
+const NO_POST = '00000000-0000-0000-0000-000000000000'
+
+export interface ScenePreview {
+  xpThread:   boolean
+  type:       'scene' | 'au' | 'narrator' | null
+  structure:  boolean
+  cenaChars:  number
+  /** Por candidato: o que foi achado no cabeçalho. */
+  candidates: Array<{ name: string; nameFound: boolean; signatureFound: boolean }>
+  character:  string | null
+  /** Por que não renderia xp (mesmos códigos do ❌), null = renderia. */
+  problem:    SceneRejectionReason | 'ambiguous' | null
+  xp:         number
+  baseXp:     number
+  permitMultiplier: number
+  /** Tag #treino/#aula com nome que não existe no catálogo (vira cena normal). */
+  unknownTag: { activity: 'treino' | 'aula'; name: string } | null
+  training: null | {
+    activity: 'treino' | 'aula'; target: string; units: number; rawUnits: number
+    capTotal: number; usedToday: number; outcome: string; multiplier: number; gameDate: string | null
+  }
+}
+
+export async function previewScenePost(params: {
+  threadId: string; authorUserId: string; content: string; postId?: string
+}): Promise<ScenePreview> {
+  const out: ScenePreview = {
+    xpThread: false, type: null, structure: false, cenaChars: 0, candidates: [], character: null,
+    problem: null, xp: 0, baseXp: 0, permitMultiplier: 1, unknownTag: null, training: null,
+  }
+  if (!await isXpThread(params.threadId)) return out
+  out.xpThread = true
+
+  const parsed = parseScenePost(params.content)
+  const plain  = stripTags(params.content)
+
+  const narratorTags = await getNarratorTagsFor(params.authorUserId)
+  if (narratorTags.some(tag => hasNarratorTag(plain, tag))) {
+    const text = parsed?.cena ?? plain
+    out.type = 'narrator'; out.structure = !!parsed; out.cenaChars = text.length
+    out.xp = out.baseXp = calculateNarratorXp(text.length)
+    if (out.xp <= 0) out.problem = 'below_minimum'
+    return out
+  }
+
+  if (!parsed) { out.problem = 'no_structure'; return out }
+  out.structure = true
+  out.cenaChars = parsed.cena.length
+  out.baseXp    = calculateSceneXp(parsed.cena.length)
+
+  const pickOne = <T extends { name: string; template_name: string | null; template_signature: string | null }>(list: T[], ownerId: string) => {
+    out.candidates = explainHeaderMatch(list, parsed.header).map(e => ({
+      name: e.character.name, nameFound: e.nameFound, signatureFound: e.signatureFound,
+    }))
+    const hits = out.candidates.filter(c => c.nameFound && c.signatureFound).length
+    if (hits > 1) { out.problem = 'ambiguous'; return null }
+    return matchByHeader(list, parsed.header, ownerId)
+  }
+
+  if (await isAuThread(params.threadId)) {
+    out.type = 'au'
+    const ch = pickOne(await getAuCharactersWithTemplate(params.authorUserId), params.authorUserId)
+    if (!ch) { out.problem ??= 'no_match'; return out }
+    out.character = ch.name
+    out.xp = out.baseXp
+    if (out.xp <= 0) out.problem = 'below_minimum'
+    return out
+  }
+
+  out.type = 'scene'
+  const player = await getPlayer(params.authorUserId)
+  if (!player) { out.problem = 'no_player'; return out }
+  const character = pickOne(await getCharactersWithTemplate(player.id), player.id)
+  if (!character) { out.problem ??= 'no_match'; return out }
+  out.character = character.name
+  if (out.baseXp <= 0) { out.problem = 'below_minimum'; return out }
+
+  const tags = parseFooterTags(parsed.footer)
+  const tagged = tags.treino && !tags.aula ? { activity: 'treino' as const, kind: 'weapon' as MasteryKind, name: tags.treino }
+               : tags.aula && !tags.treino ? { activity: 'aula'   as const, kind: 'knowledge' as MasteryKind, name: tags.aula }
+               : null
+  if (tagged && !await findCatalogByName(tagged.kind, tagged.name)) {
+    out.unknownTag = { activity: tagged.activity, name: tagged.name }
+  }
+
+  const postId = params.postId ?? NO_POST
+  const decision = await planTraining({
+    characterId: character.id, playerId: player.id, threadId: params.threadId,
+    postId, cenaLength: parsed.cena.length, footer: parsed.footer,
+  })
+  if (decision && 'rejected' in decision) { out.problem = decision.rejected; return out }
+
+  out.permitMultiplier = permitMultiplier(player)
+  out.xp = applyPermit(decision?.xp ?? out.baseXp, out.permitMultiplier)
+  if (decision) {
+    const d = decision.detail as { activity: 'treino' | 'aula'; capTotal: number; multiplier: number }
+    out.training = {
+      activity: d.activity, target: decision.entry.name, units: decision.units, rawUnits: decision.rawUnits,
+      capTotal: d.capTotal, multiplier: d.multiplier, outcome: decision.outcome, gameDate: decision.gameDate,
+      usedToday: await getMasteryUsedToday(character.id, decision.kind, postId, decision.gameDate),
+    }
+  }
+  return out
 }

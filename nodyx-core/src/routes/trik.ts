@@ -16,7 +16,7 @@ import { z } from 'zod'
 import { randomUUID } from 'crypto'
 import { mkdirSync } from 'fs'
 import path from 'path'
-import { db } from '../config/database'
+import { db, redis } from '../config/database'
 import { adminOnly } from '../middleware/adminOnly'
 import { canInInstance } from '../services/permissions'
 import { requireAuth } from '../middleware/auth'
@@ -34,7 +34,7 @@ import { getPlayerAndCharacters, submitRegistro } from '../services/trik/registr
 import { getPlayerSummary } from '../models/trikSummary'
 import { submitPlaquinha } from '../services/trik/registro/plaquinha'
 import { submitLevelup } from '../services/trik/xp/levelup'
-import { notifyLevelUp } from '../services/trik/xp'
+import { notifyLevelUp, previewScenePost } from '../services/trik/xp'
 import { PERMIT_TYPES } from '../services/trik/xp/calc'
 import { postTrikMessage, getTrikBotProfile, updateTrikBotProfile } from '../services/trik/bot'
 import { botSafe } from '../services/trik/text'
@@ -278,6 +278,8 @@ const CatalogBody = z.object({
     .refine(c => TrikMastery.normalizeCatalogName(c) !== '', 'Informe a categoria (ex.: Espadas, Idiomas)'),
 })
 const CatalogIdParams = z.object({ id: z.string().uuid() })
+// trik_028: aulas pra concluir cada matéria (SMALLINT; 0 = sem meta).
+const RequiredLessonsBody = z.object({ requiredLessons: z.number().int().min(0).max(32767) })
 
 // Catálogo de panteões/divindades (trik_005) — dropdowns do /registro. Os
 // bônus são efeitos (EffectBody abaixo), não mais um campo do panteão.
@@ -318,6 +320,8 @@ const EffectBody = z.object({
   conditionKind:     z.enum(TrikEffects.CONDITION_KINDS).default('sempre'),
   conditionValue:    z.string().trim().nullable().default(null),
   value:             z.number().positive().max(999).nullable().default(null),
+  // trik_029: texto do efeito narrativo.
+  description:       z.string().trim().max(300).nullable().default(null),
 }).superRefine((b, ctx) => {
   const issue = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message })
   const targets = [b.weaponId, b.knowledgeId, b.weaponCategory, b.knowledgeCategory, b.alertKind].filter(t => t !== null)
@@ -332,6 +336,13 @@ const EffectBody = z.object({
   const isNumeric = TrikEffects.NUMERIC_EFFECTS.includes(b.effect)
   if (isNumeric && b.value === null) issue('value', 'Informe o valor')
   if (!isNumeric && b.value !== null) issue('value', 'Esse efeito não tem valor')
+
+  if (b.effect === 'narrativo') {
+    if (!b.description) issue('description', 'Descreva o efeito narrativo')
+    if (targets.length > 0) issue('weaponId', 'Efeito narrativo não tem alvo')
+  } else if (b.description) {
+    issue('description', 'Descrição só vale no efeito narrativo')
+  }
 
   const v = b.conditionValue ?? ''
   const conditionOk =
@@ -413,6 +424,15 @@ async function auContext(category: string | undefined): Promise<boolean> {
 // PLAYER PLUGIN — préfixe /api/v1/trik (requireAuth)
 // ═══════════════════════════════════════════════════════════════════════════
 
+const PREVIEW_WINDOW_S = 60
+const PREVIEW_MAX      = 30
+
+const ScenePreviewBody = z.object({
+  thread_id: z.string().uuid(),
+  post_id:   z.string().uuid().optional(),
+  content:   z.string().max(200_000),
+})
+
 export async function trikPlayerPlugin(app: FastifyInstance) {
   app.addHook('preHandler', requireAuth)
 
@@ -437,6 +457,34 @@ export async function trikPlayerPlugin(app: FastifyInstance) {
     const body = request.body as z.infer<typeof TesteBody>
     await postTrikMessage(body.channelId, `🧪 Teste de marcação: @${request.user!.username}`)
     return reply.send({ ok: true })
+  })
+
+  // Prévia ao vivo do editor: o que esta cena renderia (personagem, xp,
+  // treino) sem gravar nada. Chamada com debounce enquanto o jogador digita.
+  app.post('/scene-preview', {
+    preHandler: validate({ body: ScenePreviewBody }),
+  }, async (request, reply) => {
+    const body = request.body as z.infer<typeof ScenePreviewBody>
+    // Limite próprio por usuário (não usa o rateLimit global pra não gastar
+    // a cota de navegação do jogador com a prévia).
+    try {
+      const key = `trik:scene-preview:${request.user!.userId}`
+      const n = await redis.incr(key)
+      if (n === 1) await redis.expire(key, PREVIEW_WINDOW_S)
+      if (n > PREVIEW_MAX) {
+        return reply.code(429).header('Retry-After', String(PREVIEW_WINDOW_S)).send({ error: 'muitas prévias, aguarde' })
+      }
+    } catch { /* redis fora: segue sem limite */ }
+    try {
+      const preview = await previewScenePost({
+        threadId: body.thread_id, postId: body.post_id,
+        authorUserId: request.user!.userId, content: body.content,
+      })
+      return reply.send(preview)
+    } catch (err) {
+      console.warn('[trik:xp] scene-preview error:', err)
+      return reply.code(500).send({ error: 'prévia indisponível' })
+    }
   })
 
   app.get('/players/me', async (request, reply) => {
@@ -964,6 +1012,15 @@ export async function trikAdminPlugin(app: FastifyInstance) {
     }
     const entry = await TrikMastery.createCatalogEntry(type, name, category)
     return reply.code(201).send({ entry })
+  })
+
+  app.put('/catalog/:id/lessons', {
+    preHandler: validate({ params: CatalogIdParams, body: RequiredLessonsBody }),
+  }, async (request, reply) => {
+    const { id } = request.params as z.infer<typeof CatalogIdParams>
+    const { requiredLessons } = request.body as z.infer<typeof RequiredLessonsBody>
+    if (!await TrikMastery.setRequiredLessons(id, requiredLessons)) return reply.code(404).send({ error: 'Matéria não encontrada', code: 'NOT_FOUND' })
+    return reply.send({ ok: true })
   })
 
   app.delete('/catalog/:id', {

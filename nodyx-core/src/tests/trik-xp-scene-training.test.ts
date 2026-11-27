@@ -166,15 +166,15 @@ describe('processScenePost — #treino / #aula válidos', () => {
     expect(applySceneAward).toHaveBeenCalledWith('char-1', POST_ID, 22, expect.objectContaining({ kind: 'weapon', itemId: 'w1', units: 2.4 }), expect.anything())
   })
 
-  it('cena acima de 1500 chars: xp CHEIO e maestria travada no teto de 3.0', async () => {
+  it('cena acima de 1500 chars: 1500 de treino reduzido + excedente normal, maestria travada no teto de 3.0', async () => {
     trainWith('weapon')
 
     const result = await post('x'.repeat(2000), TREINO)
 
     // base = round(2000/500*10*1.8) = 72, sem redução
-    expect(applySceneAward).toHaveBeenCalledWith('char-1', POST_ID, 72, expect.objectContaining({ kind: 'weapon', itemId: 'w1', units: 3 }), expect.anything())
+    expect(applySceneAward).toHaveBeenCalledWith('char-1', POST_ID, 45, expect.objectContaining({ kind: 'weapon', itemId: 'w1', units: 3 }), expect.anything())
     expect(applySceneAward).toHaveBeenCalledWith('char-1', POST_ID, expect.any(Number), expect.objectContaining({ kind: 'weapon', itemId: 'w1', units: 3 }), expect.anything())
-    expect(result).toMatchObject({ awarded: true, xp: 72 })
+    expect(result).toMatchObject({ awarded: true, xp: 45 })
   })
 })
 
@@ -262,15 +262,15 @@ describe('processScenePost — teto diário de maestria (3.0 unidades / 1500 cha
     expect(applySceneAward).toHaveBeenCalledWith('char-1', POST_ID, 2, expect.objectContaining({ kind: 'weapon', itemId: 'w1', units: 1.2 }), expect.anything())
   })
 
-  it('a cena é maior do que sobra do dia: só o que cabe vira maestria e o xp é o cheio', async () => {
+  it('a cena é maior do que sobra do dia: só o que cabe vira maestria e só o excedente tem xp normal', async () => {
     trainWith('weapon', { used: 2 }) // sobra 1.0 (500 chars)
 
     const result = await post('x'.repeat(600), TREINO)
 
     // 600 chars, sobra 1.0 unidade: maestria 1.0 (não 1.2), xp normal = 12 (não 2)
-    expect(applySceneAward).toHaveBeenCalledWith('char-1', POST_ID, 12, expect.objectContaining({ kind: 'weapon', itemId: 'w1', units: 1 }), expect.anything())
+    expect(applySceneAward).toHaveBeenCalledWith('char-1', POST_ID, 4, expect.objectContaining({ kind: 'weapon', itemId: 'w1', units: 1 }), expect.anything())
     expect(applySceneAward).toHaveBeenCalledWith('char-1', POST_ID, expect.any(Number), expect.objectContaining({ kind: 'weapon', itemId: 'w1', units: 1 }), expect.anything())
-    expect(result).toMatchObject({ awarded: true, xp: 12, mastery: { units: 1 } })
+    expect(result).toMatchObject({ awarded: true, xp: 4, mastery: { units: 1 } })
   })
 
   it('fecha o dia exatamente: 1.68 + 1.32 = 3.0', async () => {

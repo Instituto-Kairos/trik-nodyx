@@ -45,6 +45,7 @@ const addEffect: Action = async ({ request, fetch, cookies }) => {
 	}
 	if (str(form, 'alertKind')) body.alertKind = str(form, 'alertKind');
 	if (str(form, 'conditionValue')) body.conditionValue = str(form, 'conditionValue');
+	if (str(form, 'description')) body.description = str(form, 'description');
 	const value = str(form, 'value').replace(',', '.');
 	if (value) body.value = Number(value);
 

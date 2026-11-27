@@ -151,12 +151,18 @@ describe('deleteCatalogEntry', () => {
 })
 
 describe('getProgressionRequirement', () => {
-  it('lê req_mastery pra weapon e req_education pra knowledge', async () => {
+  it('lê req_mastery pra weapon e required_lessons da matéria pra knowledge', async () => {
     mockDb.query.mockResolvedValue({ rows: [{ req: 5 }] })
     await getProgressionRequirement('weapon', 1)
     expect(mockDb.query.mock.calls[0][0]).toContain('req_mastery')
-    await getProgressionRequirement('knowledge', 1)
-    expect(mockDb.query.mock.calls[1][0]).toContain('req_education')
+    expect(await getProgressionRequirement('knowledge', 1, undefined, 'k1')).toBe(5)
+    expect(mockDb.query.mock.calls[1][0]).toContain('required_lessons')
+    expect(mockDb.query.mock.calls[1][1]).toEqual(['k1'])
+  })
+
+  it('matéria concluída (nível ≥ 2) → 0, sem consultar o banco', async () => {
+    expect(await getProgressionRequirement('knowledge', 2, undefined, 'k1')).toBe(0)
+    expect(mockDb.query).not.toHaveBeenCalled()
   })
 
   it('sem linha pro nível → 0 (nível máximo)', async () => {
@@ -231,7 +237,7 @@ describe('applyMastery', () => {
   it('cada tipo usa a tabela de progresso e a coluna de requisito próprias', async () => {
     for (const [kind, table, other, reqCol] of [
       ['weapon',    'trik_character_weapon_progress',    'trik_character_knowledge_progress', 'req_mastery'],
-      ['knowledge', 'trik_character_knowledge_progress', 'trik_character_weapon_progress',    'req_education'],
+      ['knowledge', 'trik_character_knowledge_progress', 'trik_character_weapon_progress',    'required_lessons'],
     ] as const) {
       mockClient.query.mockClear()
       setupClient({ level: 1, progress: '0.00' }, { 1: 5 })

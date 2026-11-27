@@ -64,21 +64,32 @@ export function calculateMasteryUnits(
 }
 
 /**
- * XP de personagem de uma cena com #treino/#aula válido: o xp normal
- * multiplicado por 0.2 (até 1000 chars) ou 0.5 (de 1001 a 1500). Se a cena é
- * maior do que o que ainda cabe no teto diário (`remainingUnits`, 3.0 = 1500
- * chars num dia sem treino anterior), ela "não é mais treino pra fins de xp de
- * personagem" e conta o xp cheio — mesma regra do doc pra cenas de treino
- * acima do limite ("contam apenas pra desenvolvimento de personagem, ou
- * seja, xp básico de cena").
+ * XP de personagem de uma cena com #treino/#aula válido, em dois blocos:
+ *
+ *  1. Treino: os caracteres que cabem no que resta do teto diário
+ *     (`remainingUnits` × 500). Regra de treino sobre esse bloco: xp base
+ *     dele (com 1.8x se o bloco passa de 800) × 0.2 (até 1000 chars) ou
+ *     × 0.5 (até 1500).
+ *  2. Excedente: o resto da cena, com xp normal (chars/500 × 10). O 1.8x
+ *     vale se a cena INTEIRA (treino + excedente) passa de 800 chars.
+ *
+ * O xp da cena é a soma dos dois. O gate de 500 chars vale pra cena toda.
  */
 export function calculateTrainingSceneXp(
   cenaLength: number,
   remainingUnits: number = DAILY_MASTERY_CAP_UNITS
 ): number {
-  const base = calculateSceneXp(cenaLength)
-  if (cenaLength > remainingUnits * MASTERY_UNIT_CHARS) return base
-  return Math.round(base * (cenaLength <= 1000 ? 0.2 : 0.5))
+  if (cenaLength < 500) return 0
+  const trainChars  = Math.max(0, Math.min(cenaLength, remainingUnits * MASTERY_UNIT_CHARS))
+  const extraChars  = cenaLength - trainChars
+
+  let trainXp = 0
+  if (trainChars > 0) {
+    const trainBase = Math.round((trainChars / 500) * 10 * (trainChars > 800 ? 1.8 : 1))
+    trainXp = Math.round(trainBase * (trainChars <= 1000 ? 0.2 : 0.5))
+  }
+  const extraXp = Math.round((extraChars / 500) * 10 * (cenaLength > 800 ? 1.8 : 1))
+  return trainXp + extraXp
 }
 
 // ─── Xp de narrador (#lore) ─────────────────────────────────────────────────

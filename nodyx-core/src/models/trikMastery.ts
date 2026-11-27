@@ -36,6 +36,8 @@ export interface CatalogEntry {
   /** Registro no banco pra validar bônus por categoria (Fase 3). Arma
    *  sempre tem; matéria ganhou na trik_010 — as antigas ficam null. */
   category: string | null
+  /** trik_028, só matéria: aulas pra concluir (0 = sem meta). */
+  required_lessons?: number
 }
 
 /**
@@ -53,7 +55,8 @@ export function normalizeCatalogName(name: string): string {
 }
 
 export async function listCatalog(kind: MasteryKind): Promise<CatalogEntry[]> {
-  const { rows } = await pool.query(`SELECT id, name, category FROM ${KIND_CONFIG[kind].catalog} ORDER BY name`)
+  const cols = kind === 'knowledge' ? 'id, name, category, required_lessons' : 'id, name, category'
+  const { rows } = await pool.query(`SELECT ${cols} FROM ${KIND_CONFIG[kind].catalog} ORDER BY name`)
   return rows
 }
 
@@ -94,6 +97,14 @@ export async function createCatalogEntry(
   return rows[0]
 }
 
+/** trik_028: aulas necessárias pra concluir a matéria. */
+export async function setRequiredLessons(id: string, lessons: number): Promise<boolean> {
+  const { rowCount } = await pool.query(
+    `UPDATE trik_knowledges SET required_lessons = $2 WHERE id = $1`, [id, lessons]
+  )
+  return (rowCount ?? 0) > 0
+}
+
 export async function deleteCatalogEntry(kind: MasteryKind, id: string): Promise<boolean> {
   const { rowCount } = await pool.query(`DELETE FROM ${KIND_CONFIG[kind].catalog} WHERE id = $1`, [id])
   return (rowCount ?? 0) > 0
@@ -102,7 +113,13 @@ export async function deleteCatalogEntry(kind: MasteryKind, id: string): Promise
 // ─── Curva de maestria (trik_progression) ───────────────────────────────────
 
 /**
- * "Treinos/aulas necessários" pra sair de `level`. Devolve 0 quando não há
+ * "Treinos/aulas necessários" pra sair de `level`.
+ *
+ * Arma: curva global de trik_progression (req_mastery).
+ * Matéria (trik_028): o requisito é da própria matéria — nível 1 = cursando,
+ * sai dele com `required_lessons` aulas e vira 2 = concluída (máximo).
+ *
+ * Devolve 0 quando não há
  * linha pro nível ou o requisito é 0 — o chamador trata 0 como "nível
  * máximo" (progresso represa, nunca sobe). Tratar 0 como "sem requisito" em
  * vez de "sobe de graça" é o que evita um laço infinito de level up.
@@ -110,8 +127,16 @@ export async function deleteCatalogEntry(kind: MasteryKind, id: string): Promise
 export async function getProgressionRequirement(
   kind: MasteryKind,
   level: number,
-  runner: Queryable = pool
+  runner: Queryable = pool,
+  itemId?: string
 ): Promise<number> {
+  if (kind === 'knowledge') {
+    if (level !== 1 || !itemId) return 0
+    const { rows } = await runner.query(
+      `SELECT required_lessons AS req FROM trik_knowledges WHERE id = $1`, [itemId]
+    )
+    return Number(rows[0]?.req ?? 0)
+  }
   const { rows } = await runner.query(
     `SELECT ${KIND_CONFIG[kind].reqCol} AS req FROM trik_progression WHERE type = $1 AND level = $2`,
     [kind, level]
@@ -200,7 +225,7 @@ export async function applyMasteryInTx(
   let leveledUp = false
 
   while (true) {
-    const req = await getProgressionRequirement(kind, level, client)
+    const req = await getProgressionRequirement(kind, level, client, itemId)
     if (req <= 0) break // sem curva pro nível atual — nível máximo, progresso represa
     // Fase 3: reduz_requisito, com piso 1 (plano §2.1).
     const reqCents = toCents(Math.max(1, req - reqReduction))

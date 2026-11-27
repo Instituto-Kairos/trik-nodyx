@@ -50,3 +50,16 @@ export function matchByHeader<T extends { template_name: string | null; template
   }
   return null
 }
+
+/** Diagnóstico do match (prévia ao vivo do editor): o que achou de cada
+ *  candidato, sem decidir nada. Mesma normalização do matchByHeader. */
+export function explainHeaderMatch<T extends { name: string; template_name: string | null; template_signature: string | null }>(
+  candidates: T[], header: string
+): Array<{ character: T; nameFound: boolean; signatureFound: boolean }> {
+  const normalizedHeader = normalizeWhitespace(header)
+  return candidates.map(c => ({
+    character:      c,
+    nameFound:      normalizedHeader.includes(normalizeWhitespace(c.template_name!)),
+    signatureFound: normalizedHeader.includes(normalizeWhitespace(c.template_signature!)),
+  }))
+}

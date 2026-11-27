@@ -16,7 +16,7 @@
 		{
 			value: 'knowledge',
 			label: 'Aulas',
-			description: 'Progresso por matéria (#aula #nomedamateria). Cada linha diz quantas aulas (1.0 = cena de 500 caracteres) faltam pra sair daquele nível — 0 = nível máximo. As matérias em si são cadastradas em "Armas & Aulas".'
+			description: 'Cada matéria (#aula #nomedamateria) tem sua própria quantidade de aulas pra ser concluída (1.0 = cena de 500 caracteres). 0 = matéria sem meta (acumula, mas nunca conclui). As matérias são cadastradas em "Armas & Aulas".'
 		},
 		{
 			value: 'weapon',
@@ -72,7 +72,24 @@
 		req_knowledge_level?: number;
 	}
 
-	const knowledges = $derived((data.knowledges ?? []) as { id: string; name: string }[]);
+	const knowledges = $derived(
+		(data.knowledges ?? []) as { id: string; name: string; category: string | null; required_lessons?: number }[]
+	);
+	const isKnowledge = $derived(currentType === 'knowledge');
+
+	// trik_028: aulas necessárias por matéria (aba Aulas).
+	let lessons = $state<{ id: string; name: string; category: string | null; requiredLessons: number }[]>([]);
+	$effect(() => {
+		lessons = knowledges.map((k) => ({
+			id: k.id,
+			name: k.name,
+			category: k.category,
+			requiredLessons: Number(k.required_lessons ?? 0)
+		}));
+	});
+	const lessonsJson = $derived(
+		JSON.stringify(lessons.map((l) => ({ id: l.id, requiredLessons: Number(l.requiredLessons) || 0 })))
+	);
 
 	let rows = $state<LevelRow[]>([]);
 
@@ -153,7 +170,8 @@
 					...r,
 					reqWeaponLevel,
 					reqKnowledgeId: reqKnowledgeId || null,
-					reqKnowledgeLevel: reqKnowledgeId ? reqKnowledgeLevel : 0
+					// trik_028: matéria só tem "cursando" (1) e "concluída" (2).
+					reqKnowledgeLevel: reqKnowledgeId ? 2 : 0
 				};
 			})
 		)
@@ -192,6 +210,52 @@
 		</div>
 	{/if}
 
+	{#if isKnowledge}
+		<form method="POST" action="?/lessons" use:enhance={() => async ({ update }) => update({ reset: false })} class="space-y-4">
+			<input type="hidden" name="lessons" value={lessonsJson} />
+			<div class="rounded-xl border border-gray-800 bg-gray-900/40 overflow-x-auto">
+				<table class="w-full text-sm">
+					<thead>
+						<tr class="text-left text-[10px] font-bold uppercase tracking-widest text-gray-500 border-b border-gray-800">
+							<th class="px-4 py-3">Matéria</th>
+							<th class="px-4 py-3">Categoria</th>
+							<th class="px-4 py-3">Aulas p/ concluir</th>
+						</tr>
+					</thead>
+					<tbody class="divide-y divide-gray-800">
+						{#each lessons as l (l.id)}
+							<tr>
+								<td class="px-4 py-2 text-white">{l.name}</td>
+								<td class="px-4 py-2 text-gray-400">{l.category ?? '—'}</td>
+								<td class="px-4 py-2">
+									<input
+										type="number"
+										min="0"
+										max="32767"
+										bind:value={l.requiredLessons}
+										class="w-24 rounded-lg bg-gray-800 border border-gray-700 px-2 py-1.5 text-white"
+									/>
+								</td>
+							</tr>
+						{/each}
+						{#if lessons.length === 0}
+							<tr>
+								<td colspan="3" class="px-4 py-6 text-center text-gray-500">
+									Nenhuma matéria cadastrada — cadastre em "Armas &amp; Aulas".
+								</td>
+							</tr>
+						{/if}
+					</tbody>
+				</table>
+			</div>
+			<button
+				type="submit"
+				class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-medium text-white transition-colors"
+			>
+				Salvar
+			</button>
+		</form>
+	{:else}
 	<form method="POST" action="?/save" use:enhance={() => async ({ update }) => update({ reset: false })} class="space-y-4">
 		<input type="hidden" name="type" value={currentType} />
 		<input type="hidden" name="levels" value={levelsJson} />
@@ -212,7 +276,7 @@
 							<th class="px-4 py-3" title="Abre o slot de interesse secundário (−1 no requisito da categoria; troca semanal)">Abre interesse 2º</th>
 							<th class="px-4 py-3">Desbloqueia Objetivo</th>
 							<th class="px-4 py-3" title="Pra sair deste nível: nível mínimo em QUALQUER arma (#treino). 0 = sem requisito">Req. maestria</th>
-							<th class="px-4 py-3" title="Pra sair deste nível: nível mínimo numa matéria (#aula) específica">Req. aula</th>
+							<th class="px-4 py-3" title="Pra sair deste nível: matéria (#aula) específica concluída">Req. aula</th>
 						{/if}
 						<th class="px-4 py-3"></th>
 					</tr>
@@ -322,9 +386,6 @@
 									<div class="flex items-center gap-2">
 										<select
 											bind:value={row.reqKnowledgeId}
-											onchange={() => {
-												if (row.reqKnowledgeId && row.reqKnowledgeLevel < 1) row.reqKnowledgeLevel = 1;
-											}}
 											class="max-w-40 rounded-lg bg-gray-800 border border-gray-700 px-2 py-1.5 text-white"
 										>
 											<option value="">— nenhuma —</option>
@@ -333,14 +394,7 @@
 											{/each}
 										</select>
 										{#if row.reqKnowledgeId}
-											<span class="text-xs text-gray-500">nív.</span>
-											<input
-												type="number"
-												min="1"
-												max="32767"
-												bind:value={row.reqKnowledgeLevel}
-												class="w-16 rounded-lg bg-gray-800 border border-gray-700 px-2 py-1.5 text-white"
-											/>
+											<span class="text-xs text-gray-500">concluída</span>
 										{/if}
 									</div>
 								</td>
@@ -384,4 +438,5 @@
 			</button>
 		</div>
 	</form>
+	{/if}
 </div>

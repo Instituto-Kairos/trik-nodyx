@@ -17,9 +17,10 @@ export const load: PageServerLoad = async ({ fetch, cookies, url }) => {
 	});
 	const levels = res.ok ? ((await res.json()).levels ?? []) : [];
 
-	// Matérias pro requisito "aula exigida" do nível de personagem (trik_023).
-	let knowledges: { id: string; name: string }[] = [];
-	if (type === 'character') {
+	// Matérias: requisito "aula exigida" do personagem (trik_023) e, na aba
+	// Aulas, a lista onde se define quantas aulas concluem cada uma (trik_028).
+	let knowledges: { id: string; name: string; category: string | null; required_lessons?: number }[] = [];
+	if (type === 'character' || type === 'knowledge') {
 		const cat = await apiFetch(fetch, '/admin/trik/catalog?type=knowledge', {
 			headers: { Authorization: `Bearer ${token}` }
 		});
@@ -29,6 +30,28 @@ export const load: PageServerLoad = async ({ fetch, cookies, url }) => {
 };
 
 export const actions: Actions = {
+	lessons: async ({ request, fetch, cookies }) => {
+		const token = cookies.get('token');
+		const form = await request.formData();
+		let items: { id: string; requiredLessons: number }[];
+		try {
+			items = JSON.parse(String(form.get('lessons') ?? '[]'));
+		} catch {
+			return fail(400, { error: 'JSON inválido' });
+		}
+		for (const it of items) {
+			const res = await apiFetch(fetch, `/admin/trik/catalog/${it.id}/lessons`, {
+				method: 'PUT',
+				headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+				body: JSON.stringify({ requiredLessons: it.requiredLessons })
+			});
+			if (!res.ok) {
+				const json = await res.json().catch(() => ({}));
+				return fail(res.status, { error: json.error ?? 'Erro ao salvar' });
+			}
+		}
+		return { ok: true };
+	},
 	save: async ({ request, fetch, cookies }) => {
 		const token = cookies.get('token');
 		const form = await request.formData();

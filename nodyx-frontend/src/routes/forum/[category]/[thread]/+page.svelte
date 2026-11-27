@@ -24,6 +24,7 @@
 	import type { PageData } from './$types';
 	import ProfileCard from '$lib/components/ProfileCard.svelte';
 	import NodyxEditor from '$lib/components/editor/NodyxEditor.svelte';
+	import ComposerInfo from '$lib/components/trik/ComposerInfo.svelte';
 	import { renderAliasMentions } from '$lib/linkify';
 	import PostReactions from '$lib/components/PostReactions.svelte';
 	import CollapsiblePost from '$lib/components/CollapsiblePost.svelte';
@@ -130,6 +131,8 @@
 	// ── État local ────────────────────────────────────────────────────────
 	let replyKey      = $state(0);
 	let editingPostId = $state<string | null>(null);
+	let editHtml      = $state('');
+	let replyHtml     = $state('');
 	let deletingPostId = $state<string | null>(null);
 	let confirmDeleteThread = $state(false);
 	let editingTitle  = $state(false);
@@ -914,7 +917,7 @@
 					{#if canEdit(post) || canDelete(post)}
 							{#if canEdit(post) && editingPostId !== post.id}
 								<button type="button"
-									onclick={() => { editingPostId = post.id; deletingPostId = null }}
+									onclick={() => { editHtml = post.content ?? ''; editingPostId = post.id; deletingPostId = null }}
 									class="px-2.5 py-1.5 sm:px-2 sm:py-1 bg-[var(--nx-surface-raised)]/40 sm:bg-transparent text-xs text-[var(--nx-text-muted)] hover:text-[var(--nx-header-accent)] hover:bg-[rgb(var(--nx-accent-rgb)/0.08)] transition-colors"
 									title={tFn('forum.edit_message_title')}>
 									✏️ {tFn('common.edit')}
@@ -982,7 +985,9 @@
 							name="content"
 							initialContent={post.content}
 							compact={true}
+							onchange={(h) => editHtml = h}
 						/>
+						<ComposerInfo html={editHtml} token={data.token} threadId={thread.id} postId={post.id} xpEnabled={data.xpEnabled} isNarrator={!!(data.user as { is_narrator?: boolean } | null)?.is_narrator} />
 						<div class="flex gap-2">
 							<button type="submit"
 								class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white transition-colors">
@@ -1080,6 +1085,7 @@
 						}
 						replyKey++    // Vide l'éditeur en le remontant
 						replyTo = null // fio de cena (trik): a cena armada se fecha com o envio
+						replyHtml = ''
 						await update({ reset: false })
 					}
 				}}
@@ -1111,8 +1117,10 @@
 						name="content"
 						placeholder={tFn('forum.reply_placeholder')}
 						compact={true}
+						onchange={(h) => replyHtml = h}
 					/>
 				{/key}
+				<ComposerInfo html={replyHtml} token={data.token} threadId={thread.id} xpEnabled={data.xpEnabled} isNarrator={!!(data.user as { is_narrator?: boolean } | null)?.is_narrator} />
 				<ShieldBanner token={data.token} surface="forum" space="0.5rem 0 0" />
 				{#if replyNudge}
 					<NudgeBanner nudge={replyNudge.n} busy={submitting} publish

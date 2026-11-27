@@ -6,7 +6,7 @@ export const SCENE_COUNTED_EMOJI  = '✅'
 export const SCENE_REJECTED_EMOJI = '❌'
 
 // Códigos gravados em trik_scene_rejections.reason (SceneRejectionReason no core).
-const REJECTION_MESSAGES: Record<string, string> = {
+export const REJECTION_MESSAGES: Record<string, string> = {
 	no_structure:  'Não encontrei a estrutura de cena nesse post (cabeçalho + cena, separados por pelo menos 2 parágrafos em branco).',
 	no_player:     'Você ainda não tem cadastro no módulo RPG — use /registro antes de postar uma cena.',
 	no_match:      'Não consegui identificar seu personagem no cabeçalho dessa cena (confira se o nome/assinatura batem com o que foi salvo via /plaquinha).',

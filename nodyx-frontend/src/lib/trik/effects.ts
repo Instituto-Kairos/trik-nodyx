@@ -14,6 +14,8 @@ export interface TrikEffect {
 	condition_kind: string;
 	condition_value: string | null;
 	value: string | number | null;
+	/** trik_029: texto do efeito narrativo. */
+	description?: string | null;
 }
 export interface CatalogItem {
 	id: string;
@@ -39,6 +41,7 @@ export function describeEffect(
 		case 'anula_alerta': return `Anula alerta laranja de ${ALERT_LABEL[e.alert_kind ?? ''] ?? '?'}`;
 		case 'sensibilidade': return `Sensível a ${ALERT_LABEL[e.alert_kind ?? ''] ?? '?'}`;
 		case 'espelho': return 'Espelho (usa o conjunto do parceiro jogador, se for melhor)';
+		case 'narrativo': return `Narrativo: ${e.description ?? ''}`;
 		default: text = e.effect;
 	}
 	if (e.activity === 'treino') text += ' em treino';

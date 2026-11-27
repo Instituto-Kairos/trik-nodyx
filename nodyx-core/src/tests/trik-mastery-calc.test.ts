@@ -74,20 +74,31 @@ describe('calculateTrainingSceneXp', () => {
     expect(calculateTrainingSceneXp(1500)).toBe(27) // base 54
   })
 
-  it('acima de 1500 chars: a cena deixa de ser treino, xp cheio', () => {
-    expect(calculateTrainingSceneXp(1501)).toBe(calculateSceneXp(1501))
-    expect(calculateTrainingSceneXp(3000)).toBe(calculateSceneXp(3000))
+  it('acima de 1500 chars num dia limpo: 1500 de treino + excedente normal', () => {
+    // 3000 num dia limpo: treino 1500 → 27; excedente 1500 → 30 × 1.8 = 54
+    expect(calculateTrainingSceneXp(3000)).toBe(81)
   })
 
   it('abaixo de 500 chars não gera xp nenhum (o gate mínimo continua o mesmo)', () => {
     expect(calculateTrainingSceneXp(499)).toBe(0)
   })
 
-  it('cena maior do que ainda cabe no teto do dia: deixa de ser treino, xp cheio', () => {
-    // 600 chars com só 1.0 unidade (500 chars) sobrando
-    expect(calculateTrainingSceneXp(600, 1)).toBe(calculateSceneXp(600))
-    // a mesma cena cabendo (2.0 = 1000 chars sobrando) continua reduzida
+  it('cena maior do que cabe no teto: treino reduzido + excedente com xp normal', () => {
+    // 600 chars, 500 sobrando: treino 500 → 10 × 0.2 = 2; excedente 100 → 2 (sem 1.8x, cena ≤ 800)
+    expect(calculateTrainingSceneXp(600, 1)).toBe(4)
+    // a mesma cena cabendo (2.0 = 1000 chars sobrando) continua toda reduzida
     expect(calculateTrainingSceneXp(600, 2)).toBe(2)
+  })
+
+  it('excedente usa 1.8x quando a cena inteira passa de 800', () => {
+    // 1600 chars, 600 sobrando: treino 600 → 12 × 0.2 = 2; excedente 1000 → 20 × 1.8 = 36
+    expect(calculateTrainingSceneXp(1600, 1.2)).toBe(38)
+    // 1501 num dia limpo: treino 1500 → 54 × 0.5 = 27; excedente 1 → 0.036 → 0
+    expect(calculateTrainingSceneXp(1501)).toBe(27)
+  })
+
+  it('teto já cheio: cena toda é excedente (xp normal)', () => {
+    expect(calculateTrainingSceneXp(1200, 0)).toBe(calculateSceneXp(1200))
   })
 
   it('cena que cabe EXATAMENTE no que sobra ainda é treino', () => {

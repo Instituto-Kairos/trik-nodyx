@@ -142,7 +142,8 @@ function evaluateAlerts(effects: EngineEffect[], ctx: SceneContext) {
 
 /** Conta de um conjunto de efeitos (sem espelho). */
 function computeSet(effects: EngineEffect[], ctx: SceneContext): Omit<EngineResult, 'mirroredFrom'> {
-  const valid = effects.filter(e => e.effect !== 'espelho' && applies(e, ctx))
+  // Narrativo (trik_029) é só texto — nunca entra na conta nem em appliedEffects.
+  const valid = effects.filter(e => e.effect !== 'espelho' && e.effect !== 'narrativo' && applies(e, ctx))
   const sum = (effect: string) => valid.filter(e => e.effect === effect).reduce((s, e) => s + num(e.value), 0)
 
   // Sensibilidade/anula valem pro alerta mesmo sem bater condição de cena.
