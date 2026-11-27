@@ -43,6 +43,7 @@ import {
   reindexBackups,
   type AuditActor,
 } from '../services/backupService'
+import { buildJsonExportZip } from '../services/jsonExportService'
 
 // ─── Schemas ─────────────────────────────────────────────────────────────────
 
@@ -136,6 +137,29 @@ export async function adminBackupRoutes(app: FastifyInstance) {
         const summary = await reindexBackups(actor(request))
         return reply.send(summary)
       } catch (err) {
+        return reply.code(500).send({ error: (err as Error).message })
+      }
+    },
+  )
+
+  // ── GET /admin/backups/export-json — zip com forum-*.json e trik-*.json ──
+  // Export legível, não restaurável: gerado na hora, não grava no disco nem
+  // entra na lista de backups. Ver services/jsonExportService.ts.
+  app.get(
+    '/admin/backups/export-json',
+    { preHandler: [rateLimit, adminOnly] },
+    async (request, reply) => {
+      try {
+        const { buffer, filename } = await buildJsonExportZip()
+        return reply
+          .header('Content-Type',        'application/zip')
+          .header('Content-Length',      String(buffer.length))
+          .header('Content-Disposition', `attachment; filename="${filename}"`)
+          .header('X-Content-Type-Options', 'nosniff')
+          .header('Cache-Control',       'private, no-store')
+          .send(buffer)
+      } catch (err) {
+        request.log.error({ err }, '[backup] json export failed')
         return reply.code(500).send({ error: (err as Error).message })
       }
     },

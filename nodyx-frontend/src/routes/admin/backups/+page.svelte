@@ -186,6 +186,39 @@
 		}
 	}
 
+	// ── Export JSON (zip legível, gerado na hora) ─────────────────────────────
+	let exportingJson = $state(false);
+	async function handleExportJson() {
+		if (exportingJson) return;
+		exportingJson = true;
+		try {
+			const res = await fetch('/api/v1/admin/backups/export-json', {
+				headers: { Authorization: `Bearer ${getToken()}` },
+			});
+			if (!res.ok) {
+				const body = await res.json().catch(() => ({} as any));
+				toast(`${tFn('abk.export_json_failed')} (HTTP ${res.status}${body?.error ? ': ' + body.error : ''})`, false);
+				return;
+			}
+			const disposition = res.headers.get('Content-Disposition') ?? '';
+			const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? 'export.zip';
+			const url = URL.createObjectURL(await res.blob());
+			const a   = document.createElement('a');
+			a.href     = url;
+			a.download = filename;
+			document.body.appendChild(a);
+			a.click();
+			document.body.removeChild(a);
+			setTimeout(() => URL.revokeObjectURL(url), 10_000);
+			toast(tFn('abk.download_started'));
+		} catch (e) {
+			console.error('json export failed', e);
+			toast(`${tFn('abk.export_json_failed')} (${(e as Error).message})`, false);
+		} finally {
+			exportingJson = false;
+		}
+	}
+
 	// ── Verify ───────────────────────────────────────────────────────────────
 	async function handleVerify(b: BackupRow) {
 		verifyingId = b.id;
@@ -388,6 +421,14 @@
 				<path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m-8-8h16"/>
 			</svg>
 			{tFn('abk.create_backup')}
+		</button>
+		<button
+			onclick={handleExportJson}
+			disabled={exportingJson}
+			title={tFn('abk.export_json_title')}
+			class="flex items-center gap-2 px-4 py-2 text-sm font-bold transition-all disabled:opacity-50"
+			style="border:1px solid rgb(var(--nx-cyan-rgb) / .35); color:var(--nx-cyan)">
+			{exportingJson ? tFn('abk.export_json_running') : tFn('abk.export_json')}
 		</button>
 	</div>
 
