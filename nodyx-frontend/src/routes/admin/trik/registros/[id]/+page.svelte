@@ -2,6 +2,7 @@
 	import { enhance } from '$app/forms';
 	import type { SubmitFunction } from '$app/forms';
 	import type { PageData, ActionData } from './$types';
+	import SheetPrint from '$lib/components/trik/SheetPrint.svelte';
 	import { describeEffect, type TrikEffect, type CatalogItem } from '$lib/trik/effects';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
@@ -83,12 +84,26 @@
 	};
 
 	const grant = $derived(form as { granted?: number; leveledUp?: boolean } | null);
+	const masteryGrant = $derived((form as { mastery?: { kind: string; level: number; leveledUp: boolean } } | null)?.mastery);
+	const masterySections = $derived([
+		{ kind: 'weapon', label: 'Maestria de armas (#treino)', unit: 'Treinos', pick: 'Arma…', list: sheet.mastery.weapons as any[], catalog: weapons },
+		{ kind: 'knowledge', label: 'Matérias (#aula)', unit: 'Aulas', pick: 'Matéria…', list: sheet.mastery.knowledges as any[], catalog: knowledges }
+	]);
+	const confirmRemoveMastery = (name: string): SubmitFunction => ({ cancel }) => {
+		if (!confirm(`Remover "${name}" da ficha? O nível e o progresso são apagados.`)) {
+			cancel();
+			return;
+		}
+		return async ({ update }) => update({ reset: false });
+	};
 	const keepOpen: SubmitFunction = () => async ({ update }) => update({ reset: false });
 	const card = 'rounded-xl border border-gray-800 bg-gray-900/40 p-4 space-y-2';
 	const title = 'text-[10px] font-bold uppercase tracking-widest text-gray-500';
 </script>
 
 <svelte:head><title>RPG — {c.name}</title></svelte:head>
+
+<SheetPrint {sheet} {weapons} {knowledges} />
 
 {#snippet effectList(effects: TrikEffect[])}
 	{#if effects.length > 0}
@@ -116,7 +131,17 @@
 <div class="space-y-6">
 	<div>
 		<a href="/admin/trik/registros" class="text-xs text-gray-500 hover:text-gray-300">← Registros</a>
-		<h1 class="text-2xl font-bold text-white mt-1">{c.name}</h1>
+		<div class="flex items-center gap-3 mt-1">
+			<h1 class="text-2xl font-bold text-white">{c.name}</h1>
+			<!-- "Salvar como PDF" na janela de impressão; o nome sugerido é o <title>. -->
+			<button
+				type="button"
+				onclick={() => window.print()}
+				class="ml-auto px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
+			>
+				Baixar PDF
+			</button>
+		</div>
 		<p class="text-sm text-gray-500">
 			Jogador: {sheet.player.name} (@{sheet.player.username})
 			{#if progress}
@@ -318,19 +343,45 @@
 	</section>
 
 	<div class="grid gap-4 md:grid-cols-2">
-		{#each [['Maestria de armas (#treino)', sheet.mastery.weapons], ['Matérias (#aula)', sheet.mastery.knowledges]] as [label, list] (label)}
+		{#each masterySections as section (section.kind)}
 			<section class={card}>
-				<h2 class={title}>{label}</h2>
-				{#each list as any[] as m (m.id)}
-					<p class="text-sm text-gray-300">
-						{m.name}
-						{#if m.category}<span class="text-[11px] text-gray-500">· {m.category}</span>{/if}
-						— nível <span class="text-white">{m.level}</span>
-						<span class="text-gray-500">({Number(m.progress)} unid.)</span>
-					</p>
+				<h2 class={title}>{section.label}</h2>
+				{#each section.list as m (m.id)}
+					<form method="POST" action="?/removeMastery" use:enhance={confirmRemoveMastery(m.name)} class="flex items-center gap-2">
+						<input type="hidden" name="kind" value={section.kind} />
+						<input type="hidden" name="itemId" value={m.id} />
+						<p class="text-sm text-gray-300">
+							{m.name}
+							{#if m.category}<span class="text-[11px] text-gray-500">· {m.category}</span>{/if}
+							— nível <span class="text-white">{m.level}</span>
+							<span class="text-gray-500">({Number(m.progress)} unid.)</span>
+						</p>
+						<button type="submit" aria-label="Remover {m.name}" class="ml-auto text-xs text-gray-500 hover:text-red-400">Remover</button>
+					</form>
 				{:else}
 					<p class="text-sm text-gray-600">Nenhum ainda.</p>
 				{/each}
+				{#if masteryGrant?.kind === section.kind}
+					<p class="text-sm text-emerald-400">
+						Lançado{masteryGrant.leveledUp ? ` — subiu para o nível ${masteryGrant.level}! 🎉` : '.'}
+					</p>
+				{/if}
+				<form method="POST" action="?/grantMastery" use:enhance class="flex flex-wrap gap-2 border-t border-gray-800 pt-2">
+					<input type="hidden" name="kind" value={section.kind} />
+					<select name="itemId" required aria-label={section.label} class="flex-1 min-w-40 rounded bg-gray-800 border border-gray-700 px-2 py-1 text-xs text-white">
+						<option value="">{section.pick}</option>
+						{#each section.catalog as i (i.id)}
+							<option value={i.id}>{i.name}</option>
+						{/each}
+					</select>
+					<input
+						type="number" name="units" min="0" max="1000" step="0.01" required placeholder={section.unit}
+						aria-label="Quantidade de {section.unit.toLowerCase()}"
+						class="w-24 rounded bg-gray-800 border border-gray-700 px-2 py-1 text-xs text-white"
+					/>
+					<button type="submit" class="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-xs text-white">Adicionar</button>
+				</form>
+				<p class="text-[11px] text-gray-600">1 = uma cena de 500 caracteres. 0 só inclui na ficha. Não conta no teto diário.</p>
 			</section>
 		{/each}
 	</div>
@@ -376,3 +427,4 @@
 		{/if}
 	</section>
 </div>
+

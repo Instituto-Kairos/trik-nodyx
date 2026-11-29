@@ -110,6 +110,18 @@ export async function deleteCatalogEntry(kind: MasteryKind, id: string): Promise
   return (rowCount ?? 0) > 0
 }
 
+/** Tira a arma/matéria da ficha (nível e progresso). As cenas já contadas
+ *  ficam no histórico e continuam gastando o teto do dia delas. */
+export async function deleteCharacterMastery(
+  kind: MasteryKind, characterId: string, itemId: string
+): Promise<boolean> {
+  const { progress: table, itemCol } = KIND_CONFIG[kind]
+  const { rowCount } = await pool.query(
+    `DELETE FROM ${table} WHERE character_id = $1 AND ${itemCol} = $2`, [characterId, itemId]
+  )
+  return (rowCount ?? 0) > 0
+}
+
 // ─── Curva de maestria (trik_progression) ───────────────────────────────────
 
 /**

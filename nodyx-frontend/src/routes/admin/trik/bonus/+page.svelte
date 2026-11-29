@@ -80,14 +80,14 @@
 	};
 </script>
 
-<svelte:head><title>RPG — Bônus</title></svelte:head>
+<svelte:head><title>RPG — Informações</title></svelte:head>
 
 <div class="space-y-6">
 	<div>
-		<h1 class="text-2xl font-bold text-white mb-1">Módulo RPG — Bônus</h1>
+		<h1 class="text-2xl font-bold text-white mb-1">Módulo RPG — Informações</h1>
 		<p class="text-sm text-gray-500">
-			Itens que carregam efeitos no treino e na aula (motor da Fase 3). Cada item pode ter vários
-			efeitos; panteão e divindade têm os seus na aba Panteões.
+			Características dos personagens. Cada item pode ter vários efeitos (bônus no treino e na aula)
+			ou ser só narrativo; panteão e divindade têm os seus na aba Panteões.
 		</p>
 	</div>
 

@@ -78,6 +78,38 @@ export const actions: Actions = {
 		return { ok: true, granted: xp, leveledUp: Boolean(json.leveledUp) };
 	},
 
+	// Lança treinos (arma) ou aulas (matéria) à mão.
+	grantMastery: async ({ request, fetch, cookies, params }) => {
+		const form = await request.formData();
+		const kind = String(form.get('kind') ?? '');
+		const itemId = String(form.get('itemId') ?? '');
+		const raw = String(form.get('units') ?? '').trim();
+		const units = Number(raw);
+		if (!itemId) return fail(400, { error: 'Escolha o item' });
+		if (!raw || !Number.isFinite(units) || units < 0) return fail(400, { error: 'Informe uma quantidade válida' });
+		const res = await apiFetch(fetch, `/admin/trik/characters/${params.id}/mastery-grants`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cookies.get('token')}` },
+			body: JSON.stringify({ kind, itemId, units })
+		});
+		if (!res.ok) return fail(400, { error: await errorOf(res, 'Erro ao lançar') });
+		const json = await res.json();
+		return { ok: true, mastery: { kind, level: Number(json.level), leveledUp: Boolean(json.leveledUp) } };
+	},
+
+	removeMastery: async ({ request, fetch, cookies, params }) => {
+		const form = await request.formData();
+		const kind = String(form.get('kind') ?? '');
+		const itemId = String(form.get('itemId') ?? '');
+		if (!kind || !itemId) return fail(400, { error: 'Item inválido' });
+		const res = await apiFetch(fetch, `/admin/trik/characters/${params.id}/mastery/${kind}/${itemId}`, {
+			method: 'DELETE',
+			headers: { Authorization: `Bearer ${cookies.get('token')}` }
+		});
+		if (!res.ok) return fail(400, { error: await errorOf(res, 'Erro ao remover') });
+		return { ok: true };
+	},
+
 	removeTrait: async ({ request, fetch, cookies, params }) => {
 		const form = await request.formData();
 		const kind = String(form.get('kind') ?? '');

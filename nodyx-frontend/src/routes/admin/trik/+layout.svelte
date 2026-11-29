@@ -10,7 +10,7 @@
 		{ href: '/admin/trik/xp-levels', label: 'Curva de XP' },
 		{ href: '/admin/trik/narrador',  label: 'Narradores' },
 		{ href: '/admin/trik/catalogo',  label: 'Armas & Aulas' },
-		{ href: '/admin/trik/bonus',     label: 'Bônus' },
+		{ href: '/admin/trik/bonus',     label: 'Informações' },
 		{ href: '/admin/trik/panteoes',  label: 'Panteões' },
 		{ href: '/admin/trik/clima',     label: 'Clima' },
 		{ href: '/admin/trik/notificacoes', label: 'Notificações' },

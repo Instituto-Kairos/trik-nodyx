@@ -34,7 +34,7 @@ import { getPlayerAndCharacters, submitRegistro } from '../services/trik/registr
 import { getPlayerSummary } from '../models/trikSummary'
 import { submitPlaquinha } from '../services/trik/registro/plaquinha'
 import { submitLevelup } from '../services/trik/xp/levelup'
-import { notifyLevelUp, previewScenePost } from '../services/trik/xp'
+import { notifyLevelUp, notifyMasteryLevelUp, previewScenePost } from '../services/trik/xp'
 import { PERMIT_TYPES } from '../services/trik/xp/calc'
 import { postTrikMessage, getTrikBotProfile, updateTrikBotProfile } from '../services/trik/bot'
 import { botSafe } from '../services/trik/text'
@@ -359,6 +359,18 @@ const TraitBody = z.object({
 const XpGrantBody = z.object({
   xp:     z.number().int().min(1).max(100000),
   reason: z.string().trim().max(200).optional(),
+})
+// Lançamento manual de maestria (ficha completa). units = treinos/aulas
+// (1.0 = cena de 500 chars); 0 só registra o item na ficha. 2 casas = NUMERIC(8,2).
+const MasteryGrantBody = z.object({
+  kind:   z.enum(TrikMastery.MASTERY_KINDS),
+  itemId: z.string().uuid(),
+  units:  z.number().min(0).max(1000).multipleOf(0.01),
+})
+const CharacterMasteryParams = z.object({
+  id:     z.string().uuid(),
+  kind:   z.enum(TrikMastery.MASTERY_KINDS),
+  itemId: z.string().uuid(),
 })
 const AuXpAdjustBody = z.object({
   delta: z.number().int().min(-100000).max(100000).refine(n => n !== 0),
@@ -1217,6 +1229,43 @@ export async function trikAdminPlugin(app: FastifyInstance) {
       }
     }
     return reply.code(201).send({ leveledUp: result.leveledUp, progress: result.progress })
+  })
+
+  // Treino/aula lançado à mão. Não gasta teto diário nem aplica redução de
+  // requisito. Level up avisa no canal de anúncio igual a uma cena.
+  app.post('/characters/:id/mastery-grants', {
+    preHandler: validate({ params: IdParams, body: MasteryGrantBody }),
+  }, async (request, reply) => {
+    const { id } = request.params as z.infer<typeof IdParams>
+    const { kind, itemId, units } = request.body as z.infer<typeof MasteryGrantBody>
+    const notFound = () => reply.code(404).send({ error: 'Personagem ou item não encontrado', code: 'NOT_FOUND' })
+    const entry = (await TrikMastery.listCatalog(kind)).find(e => e.id === itemId)
+    if (!entry) return notFound()
+    let result: TrikMastery.MasteryResult
+    try {
+      result = await TrikMastery.applyMastery(kind, id, itemId, units)
+    } catch (err: any) {
+      if (err?.code === '23503') return notFound()
+      throw err
+    }
+    if (result.leveledUp) {
+      const character = await TrikModel.getCharacterById(id)
+      if (character) {
+        notifyMasteryLevelUp(character.name, { kind, name: entry.name, level: result.level })
+          .catch(err => request.log.error(err, 'trik: aviso de maestria falhou'))
+      }
+    }
+    return reply.code(201).send(result)
+  })
+
+  app.delete('/characters/:id/mastery/:kind/:itemId', {
+    preHandler: validate({ params: CharacterMasteryParams }),
+  }, async (request, reply) => {
+    const { id, kind, itemId } = request.params as z.infer<typeof CharacterMasteryParams>
+    if (!await TrikMastery.deleteCharacterMastery(kind, id, itemId)) {
+      return reply.code(404).send({ error: 'O personagem não tem esse item', code: 'NOT_FOUND' })
+    }
+    return reply.code(204).send()
   })
 
   app.get('/character-traits', async (_request, reply) => {

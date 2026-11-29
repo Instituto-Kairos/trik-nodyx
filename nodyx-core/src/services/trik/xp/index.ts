@@ -213,7 +213,9 @@ async function notifyFeelingSick(characterId: string, characterName: string, red
   )
 }
 
-async function notifyMasteryLevelUp(characterName: string, mastery: SceneMasteryResult): Promise<void> {
+export async function notifyMasteryLevelUp(
+  characterName: string, mastery: Pick<SceneMasteryResult, 'kind' | 'name' | 'level'>
+): Promise<void> {
   const announceChannel = await getAnnounceChannel()
   if (!announceChannel) return
   const { kind, level } = mastery

@@ -49,6 +49,7 @@ vi.mock('../middleware/adminOnly', () => ({
   }),
 }))
 
+import { db } from '../config/database'
 import * as TrikModel from '../models/trik'
 import * as TrikEffects from '../models/trikEffects'
 import { trikAdminPlugin } from '../routes/trik'
@@ -68,6 +69,36 @@ describe('trikAdminPlugin — Fase 3', () => {
 
   const send = (method: 'POST' | 'PUT', url: string, payload: unknown) =>
     app.inject({ method, url: BASE + url, headers: { Authorization: 'Bearer admin' }, payload: payload as any })
+
+  describe('POST /characters/:id/mastery-grants', () => {
+    const post = (payload: object) => send('POST', `/characters/${OWNER}/mastery-grants`, payload)
+
+    it('recusa quantidade negativa, grande demais ou com mais de 2 casas', async () => {
+      for (const units of [-1, 1.005, 1001]) {
+        const res = await post({ kind: 'weapon', itemId: WEAPON, units })
+        expect(res.statusCode, String(units)).toBe(400)
+      }
+    })
+
+    it('404 quando o item não está no catálogo', async () => {
+      const res = await post({ kind: 'knowledge', itemId: WEAPON, units: 1 })
+      expect(res.statusCode).toBe(404)
+    })
+  })
+
+  describe('DELETE /characters/:id/mastery/:kind/:itemId', () => {
+    const del = (kind: string) => app.inject({
+      method: 'DELETE', url: `${BASE}/characters/${OWNER}/mastery/${kind}/${WEAPON}`,
+      headers: { Authorization: 'Bearer admin' },
+    })
+
+    it('204 quando remove, 404 quando não tinha, 400 em tipo inválido', async () => {
+      vi.mocked(db.query).mockResolvedValueOnce({ rows: [], rowCount: 1 } as any)
+      expect((await del('weapon')).statusCode).toBe(204)
+      expect((await del('knowledge')).statusCode).toBe(404)
+      expect((await del('outro')).statusCode).toBe(400)
+    })
+  })
 
   describe('POST /effects', () => {
     const post = (payload: object) => send('POST', '/effects', { ownerKind: 'aptitude', ownerId: OWNER, ...payload })
