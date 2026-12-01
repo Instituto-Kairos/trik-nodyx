@@ -131,7 +131,9 @@
 		profile.banner_asset_path ? `/uploads/${profile.banner_asset_path}` : profile.banner_url ?? null
 	)
 	const frameSrc   = $derived(profile.frame_asset_path ? `/uploads/${profile.frame_asset_path}` : null)
-	const badgeSrc   = $derived(profile.badge_asset_path ? `/uploads/${profile.badge_asset_path}` : null)
+	// Emblemas: recompensas de evento, vários por membro (dados pelo admin)
+	type ProfileBadge = { id: string; name: string; file_path: string; thumbnail_path: string | null }
+	const badges     = $derived((profile.badges ?? []) as ProfileBadge[])
 
 	// Theme : le thème perso du membre s'il s'en est donné un (ses couleurs, dans les
 	// deux thèmes du site : c'est sa page) ; sinon le profil suit le thème du site.
@@ -710,11 +712,12 @@
 			     style="background: var(--p-card-bg); border: 1px solid var(--p-card-border)">
 				<p class="text-xs uppercase tracking-widest font-medium mb-3" style="color: var(--p-text-muted)">{tFn('user.showcase')}</p>
 				<div class="flex flex-wrap gap-2">
-					{#if badgeSrc}
-						<img src={badgeSrc} alt={profile.badge_asset_name ?? 'Badge'}
-						     title={profile.badge_asset_name ?? 'Badge'}
+					{#each badges as b (b.id)}
+						<img src="/uploads/{b.thumbnail_path ?? b.file_path}" alt={b.name}
+						     title={b.name}
 						     class="w-10 h-10 object-contain drop-shadow" />
-					{:else}
+					{/each}
+					{#if badges.length === 0}
 						<div class="w-10 h-10 flex items-center justify-center text-lg"
 						     style="background: color-mix(in srgb, var(--p-accent) 8%, transparent); border: 1px dashed color-mix(in srgb, var(--p-accent) 20%, transparent)"
 						     title={tFn('user.coming_soon')}>

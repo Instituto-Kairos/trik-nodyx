@@ -418,8 +418,14 @@ export default async function userRoutes(app: FastifyInstance) {
          NULL::text    AS banner_asset_path,
          NULL::text    AS frame_asset_path,
          NULL::text    AS frame_asset_thumb,
-         ad.file_path  AS badge_asset_path,
-         ad.name       AS badge_asset_name,
+         COALESCE((
+           SELECT json_agg(json_build_object(
+                    'id', ba.id, 'name', ba.name,
+                    'file_path', ba.file_path, 'thumbnail_path', ba.thumbnail_path,
+                    'granted_at', ub.granted_at) ORDER BY ub.granted_at)
+             FROM user_badges ub
+             JOIN community_assets ba ON ba.id = ub.asset_id AND ba.is_banned = false
+            WHERE ub.user_id = u.id), '[]'::json) AS badges,
          (SELECT COUNT(*) FROM threads t WHERE t.author_id = u.id) AS thread_count,
          (SELECT COUNT(*) FROM status_posts spc WHERE spc.author_id = u.id AND spc.reply_to_id IS NULL) AS post_count,
          (SELECT COUNT(*) FROM follows WHERE following_id = u.id) AS followers_count,
@@ -428,7 +434,6 @@ export default async function userRoutes(app: FastifyInstance) {
          ${visibleGradesJson('cm')} AS grades
        FROM users u
        LEFT JOIN user_profiles p ON p.user_id = u.id
-       LEFT JOIN community_assets ad  ON ad.id  = p.badge_asset_id AND ad.is_banned = false
        LEFT JOIN community_members cm ON cm.user_id = u.id
        ${visibleGradeJoin('g', 'cm')}
        WHERE u.username = $1

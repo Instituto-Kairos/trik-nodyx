@@ -46,10 +46,12 @@ function mockDb({ member = true, badge = true } = {}) {
 
 function give(body: unknown, auth = 'Bearer admin') {
   return app.inject({
-    method: 'PUT', url: `/api/v1/admin/emblemas/${USER_UUID}`,
+    method: 'POST', url: `/api/v1/admin/emblemas/${USER_UUID}`,
     headers: { Authorization: auth }, payload: body as object,
   })
 }
+
+const inserted = () => query.mock.calls.find(([sql]) => sql.includes('INSERT INTO user_badges'))
 
 let app: Awaited<ReturnType<typeof buildApp>>
 
@@ -66,31 +68,39 @@ describe('emblemasRoutes', () => {
     expect(query).not.toHaveBeenCalled()
   })
 
-  it('dá o emblema ao membro', async () => {
+  it('dá mais um emblema ao membro, sem duplicar', async () => {
     const res = await give({ badge_asset_id: BADGE_UUID })
     expect(res.statusCode).toBe(200)
-    const upsert = query.mock.calls.find(([sql]) => sql.includes('INSERT INTO user_profiles'))
-    expect(upsert?.[1]).toEqual([USER_UUID, BADGE_UUID])
+    expect(inserted()?.[0]).toContain('ON CONFLICT (user_id, asset_id) DO NOTHING')
+    expect(inserted()?.[1]).toEqual([USER_UUID, BADGE_UUID, 'admin-uuid'])
   })
 
-  it('tira o emblema com null, sem checar asset', async () => {
+  it('exige um emblema no corpo', async () => {
     const res = await give({ badge_asset_id: null })
-    expect(res.statusCode).toBe(200)
-    expect(query.mock.calls.some(([sql]) => sql.includes('FROM community_assets'))).toBe(false)
-    const upsert = query.mock.calls.find(([sql]) => sql.includes('INSERT INTO user_profiles'))
-    expect(upsert?.[1]).toEqual([USER_UUID, null])
+    expect(res.statusCode).toBe(400)
+    expect(inserted()).toBeUndefined()
   })
 
   it('recusa asset que não é emblema (ou foi banido)', async () => {
     mockDb({ badge: false })
     const res = await give({ badge_asset_id: BADGE_UUID })
     expect(res.statusCode).toBe(400)
-    expect(query.mock.calls.some(([sql]) => sql.includes('INSERT INTO user_profiles'))).toBe(false)
+    expect(inserted()).toBeUndefined()
   })
 
   it('retorna 404 pra quem não é membro da comunidade', async () => {
     mockDb({ member: false })
     const res = await give({ badge_asset_id: BADGE_UUID })
     expect(res.statusCode).toBe(404)
+  })
+
+  it('tira um emblema só daquele membro', async () => {
+    const res = await app.inject({
+      method: 'DELETE', url: `/api/v1/admin/emblemas/${USER_UUID}/${BADGE_UUID}`,
+      headers: { Authorization: 'Bearer admin' },
+    })
+    expect(res.statusCode).toBe(200)
+    const del = query.mock.calls.find(([sql]) => sql.includes('DELETE FROM user_badges'))
+    expect(del?.[1]).toEqual([USER_UUID, BADGE_UUID])
   })
 })
