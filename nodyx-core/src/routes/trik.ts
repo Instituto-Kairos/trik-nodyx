@@ -278,6 +278,11 @@ const CatalogBody = z.object({
     .refine(c => TrikMastery.normalizeCatalogName(c) !== '', 'Informe a categoria (ex.: Espadas, Idiomas)'),
 })
 const CatalogIdParams = z.object({ id: z.string().uuid() })
+// trik_030: grupo de uma categoria de arma. group null/vazio = tira do grupo.
+const CategoryGroupBody = z.object({
+  category: z.string().trim().min(1).max(60),
+  group:    z.string().trim().max(60).nullable().default(null),
+})
 // trik_028: aulas pra concluir cada matéria (SMALLINT; 0 = sem meta).
 const RequiredLessonsBody = z.object({ requiredLessons: z.number().int().min(0).max(32767) })
 
@@ -315,6 +320,8 @@ const EffectBody = z.object({
   weaponId:          z.string().uuid().nullable().default(null),
   knowledgeId:       z.string().uuid().nullable().default(null),
   weaponCategory:    z.string().trim().min(1).max(60).nullable().default(null),
+  // trik_030: grupo de categorias de arma (ex.: "Lâminas").
+  weaponGroup:       z.string().trim().min(1).max(60).nullable().default(null),
   knowledgeCategory: z.string().trim().min(1).max(60).nullable().default(null),
   alertKind:         z.enum(TrikEffects.ALERT_KINDS).nullable().default(null),
   conditionKind:     z.enum(TrikEffects.CONDITION_KINDS).default('sempre'),
@@ -324,9 +331,9 @@ const EffectBody = z.object({
   description:       z.string().trim().max(300).nullable().default(null),
 }).superRefine((b, ctx) => {
   const issue = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message })
-  const targets = [b.weaponId, b.knowledgeId, b.weaponCategory, b.knowledgeCategory, b.alertKind].filter(t => t !== null)
+  const targets = [b.weaponId, b.knowledgeId, b.weaponCategory, b.weaponGroup, b.knowledgeCategory, b.alertKind].filter(t => t !== null)
   if (targets.length > 1) issue('weaponId', 'Escolha no máximo um alvo')
-  if ((b.weaponId || b.weaponCategory) && b.activity !== 'treino') issue('activity', 'Alvo de arma só vale em treino')
+  if ((b.weaponId || b.weaponCategory || b.weaponGroup) && b.activity !== 'treino') issue('activity', 'Alvo de arma só vale em treino')
   if ((b.knowledgeId || b.knowledgeCategory) && b.activity !== 'aula') issue('activity', 'Alvo de matéria só vale em aula')
 
   const isAlert = TrikEffects.ALERT_EFFECTS.includes(b.effect)
@@ -1024,6 +1031,17 @@ export async function trikAdminPlugin(app: FastifyInstance) {
     }
     const entry = await TrikMastery.createCatalogEntry(type, name, category)
     return reply.code(201).send({ entry })
+  })
+
+  // trik_030: põe/tira uma categoria de arma de um grupo (ex.: Espadas → Lâminas).
+  app.put('/catalog/category-group', {
+    preHandler: validate({ body: CategoryGroupBody }),
+  }, async (request, reply) => {
+    const { category, group } = request.body as z.infer<typeof CategoryGroupBody>
+    if (!await TrikMastery.setWeaponCategoryGroup(category, group || null)) {
+      return reply.code(404).send({ error: 'Nenhuma arma usa essa categoria', code: 'NOT_FOUND' })
+    }
+    return reply.send({ ok: true })
   })
 
   app.put('/catalog/:id/lessons', {

@@ -42,6 +42,8 @@
 		id: string;
 		name: string;
 		category?: string;
+		/** trik_030, só arma: grupo da categoria. */
+		category_group?: string | null;
 	}
 
 	const entries = $derived((data.entries ?? []) as CatalogEntry[]);
@@ -52,6 +54,18 @@
 	// existente se o texto digitado bater com uma delas).
 	const knownCategories = $derived(
 		[...new Set(entries.map((e) => e.category).filter((c): c is string => !!c))].sort((a, b) =>
+			a.localeCompare(b, 'pt-BR')
+		)
+	);
+
+	// trik_030: grupo de cada categoria de arma (o grupo é da categoria, toda
+	// arma dela herda). Só a aba de armas tem grupo.
+	const hasGroup = $derived(currentType === 'weapon');
+	const groupOf = $derived(
+		new Map(entries.filter((e) => e.category).map((e) => [e.category as string, e.category_group ?? '']))
+	);
+	const knownGroups = $derived(
+		[...new Set(entries.map((e) => e.category_group).filter((g): g is string => !!g))].sort((a, b) =>
 			a.localeCompare(b, 'pt-BR')
 		)
 	);
@@ -110,6 +124,11 @@
 	{#if form?.created}
 		<div class="rounded-lg border border-emerald-800 bg-emerald-900/30 px-4 py-3 text-sm text-emerald-300">
 			"{form.created}" cadastrado.
+		</div>
+	{/if}
+	{#if form?.groupSaved}
+		<div class="rounded-lg border border-emerald-800 bg-emerald-900/30 px-4 py-3 text-sm text-emerald-300">
+			Grupo de "{form.groupSaved}" salvo.
 		</div>
 	{/if}
 	{#if form?.removed}
@@ -206,6 +225,7 @@
 					<th class="px-4 py-3">Nome</th>
 					<th class="px-4 py-3">Hashtag na cena</th>
 					{#if hasCategory}<th class="px-4 py-3">Categoria</th>{/if}
+					{#if hasGroup}<th class="px-4 py-3">Grupo</th>{/if}
 					<th class="px-4 py-3"></th>
 				</tr>
 			</thead>
@@ -217,6 +237,7 @@
 							<code>{currentTab.tag} {hashtagPreview(entry.name)}</code>
 						</td>
 						{#if hasCategory}<td class="px-4 py-2 text-gray-300">{entry.category ?? '—'}</td>{/if}
+						{#if hasGroup}<td class="px-4 py-2 text-gray-300">{entry.category_group ?? '—'}</td>{/if}
 						<td class="px-4 py-2 text-right">
 							<form
 								method="POST"
@@ -247,7 +268,7 @@
 				{/each}
 				{#if entries.length === 0}
 					<tr>
-						<td colspan={hasCategory ? 4 : 3} class="px-4 py-6 text-center text-gray-500">
+						<td colspan={3 + (hasCategory ? 1 : 0) + (hasGroup ? 1 : 0)} class="px-4 py-6 text-center text-gray-500">
 							Nada cadastrado ainda.
 						</td>
 					</tr>
@@ -255,4 +276,41 @@
 			</tbody>
 		</table>
 	</div>
+
+	{#if hasGroup && knownCategories.length > 0}
+		<div class="space-y-3">
+			<div>
+				<h2 class="text-lg font-semibold text-white">Grupos de categorias</h2>
+				<p class="text-sm text-gray-500">
+					Um nível acima da categoria — ex.: "Espadas" e "Adagas" no grupo "Lâminas". Toda arma da
+					categoria herda o grupo, e efeitos podem mirar o grupo inteiro. Deixe vazio pra tirar do grupo.
+				</p>
+			</div>
+			<datalist id="trik-weapon-groups">
+				{#each knownGroups as g (g)}<option value={g}></option>{/each}
+			</datalist>
+			<div class="rounded-xl border border-gray-800 bg-gray-900/40 divide-y divide-gray-800">
+				{#each knownCategories as category (category)}
+					<form method="POST" action="?/setGroup" use:enhance class="flex items-center gap-3 px-4 py-2">
+						<input type="hidden" name="category" value={category} />
+						<span class="w-48 text-sm text-gray-300">{category}</span>
+						<input
+							type="text"
+							name="group"
+							value={groupOf.get(category) ?? ''}
+							list="trik-weapon-groups"
+							maxlength="60"
+							placeholder="Sem grupo — ex.: Lâminas"
+							aria-label="Grupo de {category}"
+							autocomplete="off"
+							class="w-56 rounded-lg bg-gray-800 border border-gray-700 px-3 py-1.5 text-sm text-white placeholder-gray-600"
+						/>
+						<button type="submit" class="text-xs text-indigo-400 hover:text-indigo-300 transition-colors">
+							Salvar
+						</button>
+					</form>
+				{/each}
+			</div>
+		</div>
+	{/if}
 </div>

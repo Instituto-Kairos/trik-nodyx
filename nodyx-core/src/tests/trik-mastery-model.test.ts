@@ -91,7 +91,7 @@ describe('listCatalog', () => {
     mockDb.query.mockResolvedValue({ rows: [] })
     await listCatalog('weapon')
     await listCatalog('knowledge')
-    expect(mockDb.query.mock.calls[0][0]).toContain('id, name, category')
+    expect(mockDb.query.mock.calls[0][0]).toContain('w.id, w.name, w.category, g.group_name AS category_group')
     expect(mockDb.query.mock.calls[1][0]).toContain('id, name, category')
   })
 })

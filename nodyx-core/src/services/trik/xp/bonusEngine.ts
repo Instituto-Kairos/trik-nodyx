@@ -23,6 +23,8 @@ export interface EngineEffect {
   weapon_id:          string | null
   knowledge_id:       string | null
   weapon_category:    string | null
+  /** trik_030; opcional pros efeitos montados antes da coluna existir. */
+  weapon_group?:      string | null
   knowledge_category: string | null
   alert_kind:         string | null
   condition_kind:     string
@@ -33,7 +35,7 @@ export interface EngineEffect {
 export interface SceneContext {
   activity:     Activity
   /** Arma (treino) ou matéria (aula) da cena. */
-  target:       { id: string; category: string | null }
+  target:       { id: string; category: string | null; group?: string | null }
   cenaLength:   number
   /** Unidades BRUTAS já creditadas no mesmo dia in-game, mesmo tipo. */
   usedRawToday: number
@@ -94,10 +96,11 @@ export function periodOf(time: string | null, sunrise: string | null, sunset: st
 function applies(e: EngineEffect, ctx: SceneContext): boolean {
   if (e.activity !== 'todas' && e.activity !== ctx.activity) return false
 
-  if (e.weapon_id || e.weapon_category) {
+  if (e.weapon_id || e.weapon_category || e.weapon_group) {
     if (ctx.activity !== 'treino') return false
     if (e.weapon_id && e.weapon_id !== ctx.target.id) return false
     if (e.weapon_category && norm(e.weapon_category) !== norm(ctx.target.category)) return false
+    if (e.weapon_group && norm(e.weapon_group) !== norm(ctx.target.group ?? null)) return false
   }
   if (e.knowledge_id || e.knowledge_category) {
     if (ctx.activity !== 'aula') return false

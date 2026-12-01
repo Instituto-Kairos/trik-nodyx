@@ -45,6 +45,9 @@
 	const categoriesOf = (list: CatalogItem[]) =>
 		[...new Set(list.map((i) => i.category).filter((c): c is string => !!c))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
 
+	const groupsOf = (list: CatalogItem[]) =>
+		[...new Set(list.map((i) => i.category_group).filter((g): g is string => !!g))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+
 	let open = $state(false);
 	let effectType = $state('multiplica');
 	let activity = $state('todas');
@@ -147,6 +150,11 @@
 				{#if activity !== 'todas'}
 					<select name="target" bind:value={target} aria-label="Alvo" class={field}>
 						<option value="">Qualquer {activity === 'treino' ? 'arma' : 'matéria'}</option>
+						{#if activity === 'treino' && groupsOf(weapons).length > 0}
+							<optgroup label="Grupo">
+								{#each groupsOf(weapons) as g (g)}<option value="weaponGroup:{g}">{g}</option>{/each}
+							</optgroup>
+						{/if}
 						<optgroup label="Categoria">
 							{#each categoriesOf(targetList) as c (c)}<option value="{targetPrefix}Cat:{c}">{c}</option>{/each}
 						</optgroup>

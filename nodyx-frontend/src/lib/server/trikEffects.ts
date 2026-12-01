@@ -1,6 +1,7 @@
 // Módulo RPG (trik) — Fase 3: actions compartilhadas do EffectsEditor
 // (abas Bônus e Panteões). O formulário do editor manda o alvo codificado num
-// campo só ("weapon:<id>", "weaponCat:<nome>", "knowledge:<id>",
+// campo só ("weapon:<id>", "weaponCat:<nome>",
+// "weaponGroup:<nome>", "knowledge:<id>",
 // "knowledgeCat:<nome>"); aqui ele vira os campos que POST /effects espera.
 // A validação de verdade fica no core (zod + CHECKs) — o erro volta legível.
 
@@ -22,6 +23,7 @@ export async function loadEffectTargets(fetch: typeof globalThis.fetch, token: s
 const TARGET_FIELD: Record<string, string> = {
 	weapon: 'weaponId',
 	weaponCat: 'weaponCategory',
+	weaponGroup: 'weaponGroup',
 	knowledge: 'knowledgeId',
 	knowledgeCat: 'knowledgeCategory'
 };

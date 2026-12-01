@@ -43,6 +43,25 @@ export const actions: Actions = {
 		return { ok: true, created: name };
 	},
 
+	// trik_030: grupo de uma categoria de arma (ex.: Espadas → Lâminas). Vazio tira do grupo.
+	setGroup: async ({ request, fetch, cookies }) => {
+		const form = await request.formData();
+		const category = String(form.get('category') ?? '').trim();
+		const group = String(form.get('group') ?? '').trim();
+		if (!category) return fail(400, { error: 'Categoria inválida' });
+
+		const res = await apiFetch(fetch, '/admin/trik/catalog/category-group', {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cookies.get('token')}` },
+			body: JSON.stringify({ category, group: group || null })
+		});
+		if (!res.ok) {
+			const json = await res.json().catch(() => ({}));
+			return fail(res.status, { error: json.error ?? 'Erro ao salvar o grupo' });
+		}
+		return { ok: true, groupSaved: category };
+	},
+
 	delete: async ({ request, fetch, cookies }) => {
 		const token = cookies.get('token');
 		const form = await request.formData();

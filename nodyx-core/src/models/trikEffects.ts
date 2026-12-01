@@ -92,6 +92,8 @@ export interface TrikEffect {
   weapon_id:          string | null
   knowledge_id:       string | null
   weapon_category:    string | null
+  /** trik_030: grupo de categorias de arma (ex.: "Lâminas"). */
+  weapon_group:       string | null
   knowledge_category: string | null
   alert_kind:         (typeof ALERT_KINDS)[number] | null
   condition_kind:     (typeof CONDITION_KINDS)[number]
@@ -107,6 +109,7 @@ export interface EffectInput {
   weaponId?:         string | null
   knowledgeId?:      string | null
   weaponCategory?:   string | null
+  weaponGroup?:      string | null
   knowledgeCategory?: string | null
   alertKind?:        (typeof ALERT_KINDS)[number] | null
   conditionKind:     (typeof CONDITION_KINDS)[number]
@@ -116,7 +119,7 @@ export interface EffectInput {
 }
 
 const EFFECT_COLS = `e.id, e.effect, e.activity, e.weapon_id, e.knowledge_id, e.weapon_category,
-  e.knowledge_category, e.alert_kind, e.condition_kind, e.condition_value, e.value, e.description`
+  e.weapon_group, e.knowledge_category, e.alert_kind, e.condition_kind, e.condition_value, e.value, e.description`
 
 /** Agregado JSON dos efeitos de um dono, pra usar dentro de um SELECT do
  *  catálogo (`ownerCol` vem de OWNER_COLUMN, `alias` é o alias da tabela). */
@@ -125,7 +128,8 @@ function effectsAgg(ownerCol: string, alias: string): string {
     SELECT json_agg(json_build_object(
       'id', e.id, 'effect', e.effect, 'activity', e.activity,
       'weapon_id', e.weapon_id, 'knowledge_id', e.knowledge_id,
-      'weapon_category', e.weapon_category, 'knowledge_category', e.knowledge_category,
+      'weapon_category', e.weapon_category, 'weapon_group', e.weapon_group,
+      'knowledge_category', e.knowledge_category,
       'alert_kind', e.alert_kind, 'condition_kind', e.condition_kind,
       'condition_value', e.condition_value, 'value', e.value,
       'description', e.description
@@ -142,13 +146,15 @@ export async function createEffect(
     const { rows } = await db.query<TrikEffect>(
       `INSERT INTO trik_effects AS e
          (${OWNER_COLUMN[ownerKind]}, effect, activity, weapon_id, knowledge_id,
-          weapon_category, knowledge_category, alert_kind, condition_kind, condition_value, value, description)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+          weapon_category, knowledge_category, alert_kind, condition_kind, condition_value, value, description,
+          weapon_group)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        RETURNING ${EFFECT_COLS}`,
       [ownerId, input.effect, input.activity, input.weaponId ?? null, input.knowledgeId ?? null,
        input.weaponCategory?.trim() || null, input.knowledgeCategory?.trim() || null,
        input.alertKind ?? null, input.conditionKind, input.conditionValue ?? null, input.value ?? null,
-       input.effect === 'narrativo' ? (input.description?.trim() || null) : null]
+       input.effect === 'narrativo' ? (input.description?.trim() || null) : null,
+       input.weaponGroup?.trim() || null]
     )
     return rows[0]
   } catch (err: any) {
@@ -440,7 +446,7 @@ export async function saveWeatherDays(days: WeatherDayInput[]): Promise<void> {
 // ─── Motor de bônus (processScenePost) ──────────────────────────────────────
 
 const EFFECT_SELECT = `e.id, e.effect, e.activity, e.weapon_id, e.knowledge_id, e.weapon_category,
-  e.knowledge_category, e.alert_kind, e.condition_kind, e.condition_value, e.value, e.description`
+  e.weapon_group, e.knowledge_category, e.alert_kind, e.condition_kind, e.condition_value, e.value, e.description`
 
 // ─── Vínculos divinos (trik_024) ────────────────────────────────────────────
 

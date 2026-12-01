@@ -127,6 +127,7 @@ export function interestEffects(interests: CharacterInterest[]): TrikEffect[] {
     weapon_id:          null,
     knowledge_id:       null,
     weapon_category:    i.kind === 'weapon' ? i.category : null,
+    weapon_group:       null,
     knowledge_category: i.kind === 'knowledge' ? i.category : null,
     alert_kind:         null,
     condition_kind:     'sempre',

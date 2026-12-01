@@ -52,6 +52,15 @@ describe('computeTraining — sem alerta', () => {
     expect(r.reqReduction).toBe(1)
     expect(r.multiplier).toBe(1)
   })
+
+  it('alvo: grupo de categorias (trik_030) vale pra toda categoria do grupo', () => {
+    const laminas = fx({ effect: 'reduz_requisito', activity: 'treino', weapon_group: 'lâminas', value: 2 })
+    const adaga = { id: 'w3', category: 'Adagas', group: 'Lâminas' }
+    expect(computeTraining([laminas], [], ctx({ target: adaga })).reqReduction).toBe(2)
+    expect(computeTraining([laminas], [], ctx({ target: { id: 'w4', category: 'Arcos', group: 'Distância' } })).reqReduction).toBe(0)
+    // Categoria sem grupo não casa com efeito de grupo.
+    expect(computeTraining([laminas], [], ctx()).reqReduction).toBe(0)
+  })
 })
 
 describe('computeTraining — alertas', () => {

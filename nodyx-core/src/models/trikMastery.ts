@@ -36,6 +36,9 @@ export interface CatalogEntry {
   /** Registro no banco pra validar bônus por categoria (Fase 3). Arma
    *  sempre tem; matéria ganhou na trik_010 — as antigas ficam null. */
   category: string | null
+  /** trik_030, só arma: grupo da categoria (ex.: "Lâminas" pra "Espadas"
+   *  e "Adagas"). null = categoria sem grupo. */
+  category_group?: string | null
   /** trik_028, só matéria: aulas pra concluir (0 = sem meta). */
   required_lessons?: number
 }
@@ -55,8 +58,18 @@ export function normalizeCatalogName(name: string): string {
 }
 
 export async function listCatalog(kind: MasteryKind): Promise<CatalogEntry[]> {
-  const cols = kind === 'knowledge' ? 'id, name, category, required_lessons' : 'id, name, category'
-  const { rows } = await pool.query(`SELECT ${cols} FROM ${KIND_CONFIG[kind].catalog} ORDER BY name`)
+  if (kind === 'weapon') {
+    const { rows } = await pool.query(
+      `SELECT w.id, w.name, w.category, g.group_name AS category_group
+         FROM trik_weapons w
+         LEFT JOIN trik_weapon_category_groups g ON g.category = w.category
+        ORDER BY w.name`
+    )
+    return rows
+  }
+  const { rows } = await pool.query(
+    `SELECT id, name, category, required_lessons FROM ${KIND_CONFIG[kind].catalog} ORDER BY name`
+  )
   return rows
 }
 
@@ -95,6 +108,33 @@ export async function createCatalogEntry(
     [name.trim(), await canonicalCategory(kind, category)]
   )
   return rows[0]
+}
+
+/**
+ * trik_030: põe a categoria de arma `category` no grupo `group` (null tira do
+ * grupo). Grafias da categoria e do grupo são canonizadas como na criação,
+ * pra "lâminas" e "Lâminas" não virarem dois grupos. false = nenhuma arma
+ * usa essa categoria.
+ */
+export async function setWeaponCategoryGroup(category: string, group: string | null): Promise<boolean> {
+  const key = normalizeCatalogName(category)
+  const { rows } = await pool.query(`SELECT DISTINCT category FROM trik_weapons`)
+  const canonical = rows.find(r => normalizeCatalogName(r.category) === key)?.category
+  if (!canonical) return false
+
+  if (!group || !normalizeCatalogName(group)) {
+    await pool.query(`DELETE FROM trik_weapon_category_groups WHERE category = $1`, [canonical])
+    return true
+  }
+  const gKey = normalizeCatalogName(group)
+  const { rows: groups } = await pool.query(`SELECT DISTINCT group_name FROM trik_weapon_category_groups`)
+  const groupName = groups.find(r => normalizeCatalogName(r.group_name) === gKey)?.group_name ?? group.trim()
+  await pool.query(
+    `INSERT INTO trik_weapon_category_groups (category, group_name) VALUES ($1, $2)
+     ON CONFLICT (category) DO UPDATE SET group_name = EXCLUDED.group_name`,
+    [canonical, groupName]
+  )
+  return true
 }
 
 /** trik_028: aulas necessárias pra concluir a matéria. */

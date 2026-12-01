@@ -9,6 +9,8 @@ export interface TrikEffect {
 	weapon_id: string | null;
 	knowledge_id: string | null;
 	weapon_category: string | null;
+	/** trik_030: grupo de categorias de arma. */
+	weapon_group?: string | null;
 	knowledge_category: string | null;
 	alert_kind: string | null;
 	condition_kind: string;
@@ -21,6 +23,8 @@ export interface CatalogItem {
 	id: string;
 	name: string;
 	category: string | null;
+	/** trik_030, só arma: grupo da categoria. */
+	category_group?: string | null;
 }
 
 const ALERT_LABEL: Record<string, string> = { calor: 'calor', frio: 'frio', umidade: 'ar seco' };
@@ -49,6 +53,7 @@ export function describeEffect(
 	if (e.weapon_id) text += ` · ${nameOf(weapons, e.weapon_id)}`;
 	if (e.knowledge_id) text += ` · ${nameOf(knowledges, e.knowledge_id)}`;
 	if (e.weapon_category) text += ` · categoria ${e.weapon_category}`;
+	if (e.weapon_group) text += ` · grupo ${e.weapon_group}`;
 	if (e.knowledge_category) text += ` · categoria ${e.knowledge_category}`;
 	if (e.condition_kind === 'clima') text += ` · com ${e.condition_value}`;
 	if (e.condition_kind === 'periodo') text += e.condition_value === 'noite' ? ' · à noite' : ' · de dia';

@@ -164,7 +164,7 @@ async function planTraining(p: {
   const usedRaw = await getMasteryUsedToday(p.characterId, kind, p.postId, gameDate)
   const result = computeTraining(own, partnerIds.map(id => partnerEffects[id] ?? []), {
     activity,
-    target:       { id: entry.id, category: entry.category },
+    target:       { id: entry.id, category: entry.category, group: entry.category_group ?? null },
     cenaLength:   p.cenaLength,
     usedRawToday: usedRaw,
     climate:      (weather?.climate as Climate | null) ?? null,
