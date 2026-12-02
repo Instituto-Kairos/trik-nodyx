@@ -132,7 +132,10 @@ export default async function userRoutes(app: FastifyInstance) {
   app.get('/search', {
     preHandler: [rateLimit, requireAuth],
   }, async (request, reply) => {
-    const { q } = request.query as { q?: string }
+    const { q, include_self } = request.query as { q?: string; include_self?: string }
+    // include_self=1: o seletor de membros do builder da home precisa achar o
+    // próprio admin também (ele pode estar na lista de agradecimentos).
+    const includeSelf = include_self === '1'
     // Seuil 2 chars : compromis entre UX (résultats rapides) et coût/abus
     // (un seul char retournerait potentiellement tous les usernames).
     if (!q || q.trim().length < 2) return reply.send({ users: [] })
@@ -151,11 +154,35 @@ export default async function userRoutes(app: FastifyInstance) {
       FROM   users u
       LEFT JOIN user_profiles p ON p.user_id = u.id
       WHERE  u.username ILIKE $1
-      AND    u.id != $2
+      AND    ($3::boolean OR u.id != $2)
       AND    u.is_system = false
       ORDER  BY u.username ASC
       LIMIT  10
-    `, [`%${q.trim()}%`, userId])
+    `, [`%${q.trim()}%`, userId, includeSelf])
+
+    return reply.send({ users: rows })
+  })
+
+  // GET /api/v1/users/cards?usernames=a,b,c — dados públicos mínimos (nome de
+  // exibição, avatar, cor do nome) de vários membros de uma vez. Alimenta o
+  // widget "Agradecimentos" da home, que é público: só devolve o que o perfil
+  // público já mostra. Nomes que não existem simplesmente não voltam.
+  app.get('/cards', {
+    preHandler: [rateLimit],
+  }, async (request, reply) => {
+    const { usernames } = request.query as { usernames?: string }
+    const names = [...new Set(
+      String(usernames ?? '').split(',').map(s => s.trim()).filter(s => s && s.length <= 50)
+    )].slice(0, 60)
+    if (names.length === 0) return reply.send({ users: [] })
+
+    const { rows } = await db.query(`
+      SELECT u.username, p.display_name, COALESCE(p.avatar_url, u.avatar) AS avatar, p.name_color
+      FROM   users u
+      LEFT JOIN user_profiles p ON p.user_id = u.id
+      WHERE  u.username = ANY($1::text[])
+      AND    u.is_system = false
+    `, [names])
 
     return reply.send({ users: rows })
   })

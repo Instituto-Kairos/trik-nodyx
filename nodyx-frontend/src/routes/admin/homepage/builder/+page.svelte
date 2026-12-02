@@ -5,6 +5,7 @@
 	import { ambiancePalette } from '$lib/shellTheme'
 	import { page as appPage } from '$app/state'
 	import ImagePositionPicker from '$lib/components/homepage/ImagePositionPicker.svelte'
+	import MembersField from '$lib/components/homepage/MembersField.svelte'
 	import { LINK_ICON_PRESETS } from '$lib/components/homepage/linkIcons'
 	import type { WidgetFamily } from '$lib/components/homepage/plugins'
 	import {
@@ -1539,6 +1540,12 @@
 									oninput={(e) => { configFields = { ...configFields, [field.key]: (e.target as HTMLTextAreaElement).value } }}
 									placeholder={field.placeholder}
 								></textarea>
+							{:else if field.type === 'members'}
+								<MembersField
+									value={configFields[field.key] as string ?? ''}
+									token={getToken()}
+									onchange={(v) => { configFields = { ...configFields, [field.key]: v } }}
+								/>
 							{:else if field.type === 'number'}
 								<input type="number"
 									value={configFields[field.key] as number ?? field.default ?? 0}

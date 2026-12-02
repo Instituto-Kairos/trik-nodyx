@@ -6,7 +6,7 @@ import type { Component } from 'svelte';
 export type WidgetFamily = 'media' | 'gaming' | 'community' | 'esport' | 'social' | 'content'
 export type WidgetPhase  = 1 | 2 | 3 | 4 | 5
 
-export type FieldType = 'text' | 'textarea' | 'url' | 'number' | 'boolean' | 'select' | 'color' | 'image'
+export type FieldType = 'text' | 'textarea' | 'url' | 'number' | 'boolean' | 'select' | 'color' | 'image' | 'members'
 
 export interface FieldSchema {
 	key:          string

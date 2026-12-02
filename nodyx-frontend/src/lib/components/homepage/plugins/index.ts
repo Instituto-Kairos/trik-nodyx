@@ -15,6 +15,7 @@ import recentThreads      from './recent-threads'
 import socialLinksBar     from './social-links-bar'
 import twitchStream       from './twitch-stream'
 import trikCharacters     from './trik-characters'
+import trikThanks         from './trik-thanks'
 
 export const PLUGIN_REGISTRY: Record<string, WidgetPlugin> = {
 	[heroBanner.id]:         heroBanner,
@@ -28,6 +29,7 @@ export const PLUGIN_REGISTRY: Record<string, WidgetPlugin> = {
 	[socialLinksBar.id]:     socialLinksBar,
 	[twitchStream.id]:       twitchStream,
 	[trikCharacters.id]:     trikCharacters,
+	[trikThanks.id]:         trikThanks,
 }
 
 // Liste ordonnée pour le catalogue admin (phases croissantes, puis alphabétique)

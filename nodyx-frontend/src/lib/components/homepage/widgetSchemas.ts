@@ -1,7 +1,7 @@
 // Schema de configuration pour chaque widget
 // Génère automatiquement le formulaire admin — zéro JSON brut pour l'admin
 
-export type FieldType = 'text' | 'textarea' | 'url' | 'number' | 'boolean' | 'select' | 'color' | 'image'
+export type FieldType = 'text' | 'textarea' | 'url' | 'number' | 'boolean' | 'select' | 'color' | 'image' | 'members'
 
 export interface FieldSchema {
 	key:         string
