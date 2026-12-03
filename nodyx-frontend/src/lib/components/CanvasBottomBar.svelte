@@ -322,6 +322,16 @@
 		border-color: rgba(255,255,255,0.2);
 		color: transparent;
 	}
+	@media (max-width: 768px) {
+		.bottom-bar { padding: 4px 6px; overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+		.bottom-bar::-webkit-scrollbar { display: none; }
+		.bg-section, .hint, .toggle-label { display: none; }
+		.bg-section + .sep-v { display: none; }
+		.bar-btn { width: 40px; height: 40px; }
+		.bar-btn.toggle { width: 40px; padding: 0; }
+		.bar-btn svg { width: 19px; height: 19px; }
+		.zoom-val { height: 40px; min-width: 52px; font-size: 13px; }
+	}
 	.bg-picker:hover { border-color: rgba(255,255,255,0.5); }
 	.bg-picker.active { border-color: var(--nx-accent-soft); }
 </style>

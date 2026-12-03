@@ -598,4 +598,17 @@
 	}
 	.dash-btn:hover { background: rgba(255,255,255,0.06); color: #d1d5db; }
 	.dash-btn.on { background: rgb(var(--nx-accent-2-rgb) / 0.2); color: var(--nx-accent-2-soft); }
+
+	@media (max-width: 768px) {
+		.top-bar { max-width: calc(100vw - 16px); padding: 6px 8px; overscroll-behavior-x: contain; scrollbar-width: none; }
+		.top-bar::-webkit-scrollbar { display: none; }
+		.swatch { width: 28px; height: 28px; }
+		.swatch.sm { width: 24px; height: 24px; }
+		.color-strip { gap: 6px; }
+		.fmt-btn, .icon-btn, .fill-toggle, .width-btn { width: 36px; height: 36px; }
+		.width-btn.sm { width: 32px; height: 32px; }
+		.font-btn, .dash-btn { height: 32px; padding: 2px 10px; }
+		.color-pick { width: 34px; height: 34px; }
+		.color-pick.sm { width: 28px; height: 28px; }
+	}
 </style>

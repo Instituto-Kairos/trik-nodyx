@@ -215,4 +215,25 @@
 		background: rgba(239,68,68,0.12);
 		color: #f87171;
 	}
+
+	/* Mobile : barre horizontale défilante en bas de l'écran */
+	@media (max-width: 768px) {
+		.canvas-toolbar {
+			flex-direction: row;
+			max-width: 100%;
+			overflow-x: auto;
+			overscroll-behavior-x: contain;
+			scrollbar-width: none;
+			padding: 6px;
+			gap: 3px;
+			border-radius: 14px;
+		}
+		.canvas-toolbar::-webkit-scrollbar { display: none; }
+		.sep { width: 1px; height: 26px; margin: 0 4px; }
+		.tool-btn { width: 44px; height: 44px; }
+		.tool-btn svg { width: 21px; height: 21px; }
+		.key-badge { display: none; }
+		.tool-btn:hover { transform: none; }
+		.close-btn { margin-top: 0; }
+	}
 </style>

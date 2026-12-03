@@ -8,7 +8,7 @@
 	import CanvasRightPanel         from './CanvasRightPanel.svelte'
 	import { page } from '$app/state'
 	import {
-		CanvasState, DEFAULT_TRANSFORM, screenToWorld, worldToScreen, zoomAt,
+		CanvasState, DEFAULT_TRANSFORM, screenToWorld, worldToScreen, zoomAt, MIN_SCALE, MAX_SCALE,
 		type CanvasTool, type CanvasElement, type ViewTransform,
 		type PathData, type StickyData, type ShapeData, type TextData, type ArrowData,
 		type ImageData, type FrameData, type ConnectorData, type AdvancedShape,
@@ -169,7 +169,8 @@
 	let resizeState: { handle: ResizeHandle; origEl: CanvasElement; startWx: number; startWy: number } | null = null
 
 	const RESIZABLE_KINDS = new Set(['rect','circle','shape','frame','image','sticky'])
-	const HANDLE_HALF = 5 // screen px
+	let touchMode = false   // true dès qu'un doigt est utilisé → cibles plus grosses
+	const handleHalf = () => touchMode ? 11 : 5 // screen px
 
 	function getResizableBounds(el: CanvasElement): { x: number; y: number; w: number; h: number } | null {
 		if (!RESIZABLE_KINDS.has(el.kind)) return null
@@ -188,6 +189,19 @@
 	}
 
 	function drawSelectionHandles(ctx: CanvasRenderingContext2D, el: CanvasElement) {
+		if (el.kind === 'arrow' || el.kind === 'connector') {
+			const r = resolveEnds(el.data as ArrowData)
+			ctx.save()
+			ctx.setTransform(1, 0, 0, 1, 0, 0)
+			for (const [wx, wy, bound] of [[r.x1, r.y1, !!(el.data as ArrowData).startId], [r.x2, r.y2, !!(el.data as ArrowData).endId]] as [number, number, boolean][]) {
+				const [sx, sy] = worldToScreen(wx, wy, transform)
+				ctx.beginPath(); ctx.arc(sx, sy, handleHalf() + 1, 0, Math.PI * 2)
+				ctx.fillStyle = bound ? '#22d3ee' : '#ffffff'; ctx.fill()
+				ctx.strokeStyle = '#818cf8'; ctx.lineWidth = 1.5; ctx.stroke()
+			}
+			ctx.restore()
+			return
+		}
 		const bounds = getResizableBounds(el)
 		if (!bounds) return
 		const pos = handlePositions(bounds)
@@ -198,8 +212,9 @@
 		ctx.lineWidth   = 1.5
 		for (const [hx, hy] of Object.values(pos)) {
 			const [sx, sy] = worldToScreen(hx, hy, transform)
-			ctx.fillRect(sx - HANDLE_HALF, sy - HANDLE_HALF, HANDLE_HALF * 2, HANDLE_HALF * 2)
-			ctx.strokeRect(sx - HANDLE_HALF, sy - HANDLE_HALF, HANDLE_HALF * 2, HANDLE_HALF * 2)
+			const hh = handleHalf()
+			ctx.fillRect(sx - hh, sy - hh, hh * 2, hh * 2)
+			ctx.strokeRect(sx - hh, sy - hh, hh * 2, hh * 2)
 		}
 		ctx.restore()
 	}
@@ -209,7 +224,7 @@
 		if (!bounds) return null
 		for (const [name, [hx, hy]] of Object.entries(handlePositions(bounds)) as [ResizeHandle, [number,number]][]) {
 			const [shx, shy] = worldToScreen(hx, hy, transform)
-			if (Math.abs(sx - shx) <= HANDLE_HALF + 2 && Math.abs(sy - shy) <= HANDLE_HALF + 2) return name
+			if (Math.abs(sx - shx) <= handleHalf() + 3 && Math.abs(sy - shy) <= handleHalf() + 3) return name
 		}
 		return null
 	}
@@ -224,6 +239,110 @@
 		w = Math.max(12, w); h = Math.max(12, h)
 		const d = el.data as Record<string, unknown>
 		return { ...el, ts: Date.now(), data: { ...d, x: snapV(x), y: snapV(y), w: snapV(w), h: snapV(h) } as CanvasElement['data'] }
+	}
+
+	// ── Arrow / connector binding ("prender" aux objets) ──────────────────────
+	const BINDABLE_KINDS = new Set(['rect','circle','shape','image','sticky','text'])
+	let bindHoverId: string | null = null          // cible surlignée pendant le tracé
+	let arrowStartBind: string | undefined         // cible du point de départ (flèche en cours)
+	let connectorFirstBind: string | undefined
+	let connectorHover: { x: number; y: number } | null = null
+	let endpointDrag: { end: 1 | 2; origEl: CanvasElement } | null = null
+
+	function findBindTarget(wx: number, wy: number, excludeId?: string): CanvasElement | null {
+		const slop = (touchMode ? 16 : 10) / transform.scale
+		const list = cs.snapshot()
+		for (let i = list.length - 1; i >= 0; i--) {
+			const el = list[i]
+			if (el.deleted || el.id === excludeId || !BINDABLE_KINDS.has(el.kind)) continue
+			const b = getElementBounds(el)
+			if (!b) continue
+			if (wx >= b.x - slop && wx <= b.x + b.w + slop && wy >= b.y - slop && wy <= b.y + b.h + slop) return el
+		}
+		return null
+	}
+
+	/** Point où la droite centre→(tx,ty) sort de l'élément. */
+	function edgePoint(el: CanvasElement, tx: number, ty: number): [number, number] {
+		const b = getElementBounds(el)!
+		const cx = b.x + b.w / 2, cy = b.y + b.h / 2
+		let dx = tx - cx, dy = ty - cy
+		if (dx === 0 && dy === 0) dy = 1
+		const hw = b.w / 2, hh = b.h / 2
+		let t: number
+		if (el.kind === 'circle') t = 1 / Math.sqrt((dx / hw) ** 2 + (dy / hh) ** 2)
+		else t = Math.min(dx !== 0 ? hw / Math.abs(dx) : Infinity, dy !== 0 ? hh / Math.abs(dy) : Infinity)
+		return [cx + dx * t, cy + dy * t]
+	}
+
+	/** Coordonnées effectives d'une flèche/connecteur (suit les éléments attachés). */
+	function resolveEnds(d: ArrowData | ConnectorData): { x1: number; y1: number; x2: number; y2: number } {
+		let { x1, y1, x2, y2 } = d
+		const s = d.startId ? cs.elements.get(d.startId) : undefined
+		const e = d.endId   ? cs.elements.get(d.endId)   : undefined
+		const sOk = s && !s.deleted && getElementBounds(s) ? s : undefined
+		const eOk = e && !e.deleted && getElementBounds(e) ? e : undefined
+		if (!sOk && !eOk) return { x1, y1, x2, y2 }
+		const ctr = (el: CanvasElement): [number, number] => { const b = getElementBounds(el)!; return [b.x + b.w / 2, b.y + b.h / 2] }
+		const aimEnd:   [number, number] = eOk ? ctr(eOk) : [x2, y2]
+		const aimStart: [number, number] = sOk ? ctr(sOk) : [x1, y1]
+		if (sOk) [x1, y1] = edgePoint(sOk, aimEnd[0], aimEnd[1])
+		if (eOk) [x2, y2] = edgePoint(eOk, aimStart[0], aimStart[1])
+		return { x1, y1, x2, y2 }
+	}
+
+	function setBindHover(id: string | null) {
+		if (bindHoverId === id) return false
+		bindHoverId = id
+		return true
+	}
+
+	// ── Touch gestures (pinch-zoom + pan à deux doigts) ───────────────────────
+	const touches = new Map<number, { x: number; y: number }>()
+	let pinch: { dist: number; cx: number; cy: number; scale: number; tx: number; ty: number } | null = null
+	let gestureActive = false
+
+	function cancelInteraction() {
+		const restore = (el: CanvasElement) => cs.apply({ ...el, ts: Date.now() })
+		if (dragMove) { for (const o of dragMove.origEls.values()) restore(o); dragMove = null }
+		if (resizeState) { restore(resizeState.origEl); resizeState = null }
+		if (endpointDrag) { restore(endpointDrag.origEl); endpointDrag = null }
+		if (tool === 'pen' && isDrawing && currentPath.length > 1) {
+			const el = cs.elements.get(currentId)
+			if (el) pushUndo({ id: currentId, before: null, after: el })
+		}
+		isDrawing = false; isPanning = false; currentPath = []
+		previewEl = null; arrowPreview = null; dragStart = null
+		lassoStart = null; lassoEnd = null; bindHoverId = null; arrowStartBind = undefined
+	}
+
+	function beginPinch() {
+		if (!gestureActive) cancelInteraction()
+		gestureActive = true
+		const [a, b] = [...touches.values()]
+		const rect = canvasEl.getBoundingClientRect()
+		pinch = {
+			dist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+			cx: (a.x + b.x) / 2 - rect.left, cy: (a.y + b.y) / 2 - rect.top,
+			scale: transform.scale, tx: transform.x, ty: transform.y,
+		}
+		render()
+	}
+
+	function updatePinch() {
+		if (!pinch || touches.size < 2) return
+		const [a, b] = [...touches.values()]
+		const rect = canvasEl.getBoundingClientRect()
+		const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1
+		const cx = (a.x + b.x) / 2 - rect.left, cy = (a.y + b.y) / 2 - rect.top
+		const s = Math.max(MIN_SCALE, Math.min(MAX_SCALE, pinch.scale * dist / pinch.dist))
+		const wx = (pinch.cx - pinch.tx) / pinch.scale, wy = (pinch.cy - pinch.ty) / pinch.scale
+		transform = { scale: s, x: cx - wx * s, y: cy - wy * s }
+		if (syncMode === 'leading') {
+			const now = Date.now()
+			if (now - syncViewThrottle > 50) { syncViewThrottle = now; socket?.emit('canvas:sync:view', { boardId, transform }) }
+		}
+		render()
 	}
 
 	// ── View ──────────────────────────────────────────────────────────────────
@@ -515,6 +634,29 @@
 			drawArrow(ctx, arrowPreview.x1, arrowPreview.y1, arrowPreview.x2, arrowPreview.y2,
 				color, lineWidth, 0.6, arrowStyle, arrowEndCap)
 		}
+		// Live preview: connector (après le 1er point)
+		if (connectorFirstPt && connectorHover && tool === 'connector') {
+			const pd: ConnectorData = {
+				x1: connectorFirstPt.x, y1: connectorFirstPt.y, x2: connectorHover.x, y2: connectorHover.y,
+				type: connectorType, style: connectorStyle, color, width: lineWidth,
+				startCap: connectorStartCap, endCap: connectorEndCap,
+				startId: connectorFirstBind, endId: bindHoverId ?? undefined,
+			}
+			ctx.save(); ctx.globalAlpha = 0.6; drawConnector(ctx, pd); ctx.restore()
+		}
+		// Surbrillance de la cible d'attache
+		if (bindHoverId) {
+			const tel = cs.elements.get(bindHoverId)
+			const b = tel && !tel.deleted ? getElementBounds(tel) : null
+			if (b) {
+				ctx.save()
+				ctx.strokeStyle = '#22d3ee'
+				ctx.lineWidth   = 2.5 / transform.scale
+				ctx.setLineDash([6 / transform.scale, 4 / transform.scale])
+				ctx.strokeRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8)
+				ctx.restore()
+			}
+		}
 
 		ctx.restore()
 
@@ -688,7 +830,8 @@
 
 		} else if (el.kind === 'arrow') {
 			const d = el.data as ArrowData
-			drawArrow(ctx, d.x1, d.y1, d.x2, d.y2, d.color, d.width, 1, d.lineStyle, d.endCap)
+			const r = resolveEnds(d)
+			drawArrow(ctx, r.x1, r.y1, r.x2, r.y2, d.color, d.width, 1, d.lineStyle, d.endCap)
 
 		} else if (el.kind === 'image') {
 			const d   = el.data as ImageData
@@ -767,7 +910,7 @@
 
 		} else if (el.kind === 'connector') {
 			const d = el.data as ConnectorData
-			drawConnector(ctx, d, selected)
+			drawConnector(ctx, { ...d, ...resolveEnds(d) }, selected)
 		}
 
 		ctx.restore()
@@ -901,6 +1044,14 @@
 	// ── Pointer handlers ──────────────────────────────────────────────────────
 
 	function onPointerDown(e: PointerEvent) {
+		if (e.pointerType === 'touch') {
+			touchMode = true
+			touches.set(e.pointerId, { x: e.clientX, y: e.clientY })
+			if (touches.size >= 2) { beginPinch(); return }
+			if (gestureActive) return
+		} else if (e.pointerType === 'mouse') {
+			touchMode = false
+		}
 		if (e.button === 1)              { startPan(e); return }
 		if (e.button === 0 && spaceDown) { startPan(e); return }
 		if (e.button !== 0) return
@@ -921,8 +1072,12 @@
 			return
 		}
 		if (tool === 'connector') {
+			const tgt = findBindTarget(wx0, wy0)
 			if (!connectorFirstPt) {
 				connectorFirstPt = { x: wx, y: wy }
+				connectorFirstBind = tgt?.id
+				connectorHover = { x: wx, y: wy }
+				bindHoverId = null
 			} else {
 				// Second click → create connector
 				const op: CanvasElement = {
@@ -932,11 +1087,12 @@
 						x1: connectorFirstPt.x, y1: connectorFirstPt.y, x2: wx, y2: wy,
 						type: connectorType, style: connectorStyle, color,
 						width: lineWidth, startCap: connectorStartCap, endCap: connectorEndCap,
+						startId: connectorFirstBind, endId: tgt?.id,
 					} satisfies ConnectorData,
 				}
 				cs.apply(op); pushUndo({ id: op.id, before: null, after: op })
 				socket?.emit('canvas:op', { boardId, op })
-				connectorFirstPt = null; render()
+				connectorFirstPt = null; connectorFirstBind = undefined; connectorHover = null; bindHoverId = null; render()
 			}
 			return
 		}
@@ -958,6 +1114,22 @@
 			for (const [id, [bx, by]] of anchorBadges) {
 				if (Math.hypot(screenX - bx, screenY - by) <= 10) {
 					detachFromFrame(id); render(); return
+				}
+			}
+
+			// Endpoint handles (flèche / connecteur sélectionné)
+			if (selectedId) {
+				const selEl = cs.elements.get(selectedId)
+				if (selEl && !selEl.deleted && !selEl.locked && (selEl.kind === 'arrow' || selEl.kind === 'connector')) {
+					const r = resolveEnds(selEl.data as ArrowData)
+					const reach = handleHalf() + 6
+					const [s1x, s1y] = worldToScreen(r.x1, r.y1, transform)
+					const [s2x, s2y] = worldToScreen(r.x2, r.y2, transform)
+					const d1 = Math.hypot(screenX - s1x, screenY - s1y), d2 = Math.hypot(screenX - s2x, screenY - s2y)
+					if (Math.min(d1, d2) <= reach) {
+						endpointDrag = { end: d1 <= d2 ? 1 : 2, origEl: structuredClone(selEl) }
+						render(); return
+					}
 				}
 			}
 
@@ -999,6 +1171,10 @@
 					}
 				}
 				dragMove = { startX: wx, startY: wy, origEls }
+			} else if (e.pointerType === 'touch') {
+				// Tactile : glisser dans le vide = déplacer la vue (le lasso n'est pas praticable au doigt)
+				selectedIds = new Set()
+				startPan(e); render(); return
 			} else {
 				if (!e.shiftKey) selectedIds = new Set()
 				lassoStart = { x: wx, y: wy }
@@ -1010,10 +1186,18 @@
 		isDrawing = true
 		currentId = crypto.randomUUID()
 		dragStart = { x: wx, y: wy }
+		if (tool === 'arrow') {
+			arrowStartBind = findBindTarget(wx0, wy0)?.id
+			setBindHover(arrowStartBind ?? null)
+		}
 		if (tool === 'pen') currentPath = [[wx, wy]]
 	}
 
 	function onPointerMove(e: PointerEvent) {
+		if (e.pointerType === 'touch' && touches.has(e.pointerId)) {
+			touches.set(e.pointerId, { x: e.clientX, y: e.clientY })
+			if (gestureActive && pinch) { updatePinch(); return }
+		}
 		if (isPanning) { updatePan(e); return }
 
 		const [wx, wy] = pointerWorld(e)
@@ -1026,7 +1210,34 @@
 			socket?.emit('canvas:cursor', { boardId, x: wx, y: wy, speaking: vs.mySpeaking ?? false, tool, color, avatar: userAvatar })
 		}
 
-		if (!isDrawing && !dragMove && !resizeState && !lassoStart) return
+		// Survol d'une cible d'attache (outils flèche / connecteur, même sans bouton enfoncé)
+		if (!readOnly && !isDrawing && !endpointDrag && (tool === 'arrow' || tool === 'connector')) {
+			const tgt = findBindTarget(wx, wy)
+			let changed = setBindHover(tgt?.id ?? null)
+			if (tool === 'connector' && connectorFirstPt) { connectorHover = { x: wx, y: wy }; changed = true }
+			if (changed) render()
+			return
+		}
+
+		if (!isDrawing && !dragMove && !resizeState && !lassoStart && !endpointDrag) return
+
+		if (tool === 'select' && endpointDrag) {
+			const el = cs.elements.get(endpointDrag.origEl.id)
+			if (el) {
+				const od = endpointDrag.origEl.data as ArrowData
+				const r = resolveEnds(od)
+				const tgt = findBindTarget(wx, wy, el.id)
+				setBindHover(tgt?.id ?? null)
+				const [nx, ny] = tgt ? [wx, wy] : snapPt(wx, wy)
+				const nd: ArrowData = endpointDrag.end === 1
+					? { ...od, x1: nx, y1: ny, x2: r.x2, y2: r.y2, startId: tgt?.id }
+					: { ...od, x1: r.x1, y1: r.y1, x2: nx, y2: ny, endId: tgt?.id }
+				// Le bout non déplacé garde son attache (coordonnées figées = position résolue actuelle)
+				cs.apply({ ...el, ts: Date.now(), data: nd as CanvasElement['data'] })
+				render()
+			}
+			return
+		}
 
 		if (tool === 'select' && lassoStart) {
 			lassoEnd = { x: wx, y: wy }
@@ -1044,7 +1255,7 @@
 			for (const [id, origEl] of dragMove.origEls) {
 				const el = cs.elements.get(id)
 				if (!el) continue
-				const moved = moveElement(el, origEl.data, dx, dy)
+				const moved = moveElement(el, origEl.data, dx, dy, new Set(dragMove.origEls.keys()))
 				if (moved) cs.apply(moved)
 			}
 			render(); return
@@ -1069,7 +1280,11 @@
 			render()
 		}
 		if (tool === 'arrow' && dragStart) {
-			arrowPreview = { x1: dragStart.x, y1: dragStart.y, x2: wx, y2: wy }
+			const tgt = findBindTarget(wx, wy)
+			setBindHover(tgt?.id ?? null)
+			const pd: ArrowData = { x1: dragStart.x, y1: dragStart.y, x2: wx, y2: wy, color, width: lineWidth,
+				startId: arrowStartBind, endId: tgt?.id }
+			arrowPreview = resolveEnds(pd)
 			render()
 		}
 	}
@@ -1077,7 +1292,30 @@
 	// Connector first-point cursor indicator is handled in render()
 
 	function onPointerUp(e: PointerEvent) {
+		if (e.pointerType === 'touch' && touches.has(e.pointerId)) {
+			touches.delete(e.pointerId)
+			if (gestureActive) {
+				if (touches.size === 0) { gestureActive = false; pinch = null; isPanning = false }
+				else if (touches.size === 1) {
+					// Un doigt reste après le pincement → il continue en déplacement de vue
+					pinch = null
+					const [p] = [...touches.values()]
+					isPanning = true
+					panStart = { x: p.x, y: p.y, ox: transform.x, oy: transform.y }
+				}
+				return
+			}
+		}
 		if (isPanning) { isPanning = false; return }
+
+		if (tool === 'select' && endpointDrag) {
+			const el = cs.elements.get(endpointDrag.origEl.id)
+			if (el && el.ts > endpointDrag.origEl.ts) {
+				pushUndo({ id: el.id, before: endpointDrag.origEl, after: el })
+				socket?.emit('canvas:op', { boardId, op: el })
+			}
+			endpointDrag = null; bindHoverId = null; render(); return
+		}
 
 		if (tool === 'select' && resizeState && selectedId) {
 			const el = cs.elements.get(selectedId)
@@ -1144,6 +1382,7 @@
 			previewEl = null; dragStart = null; render()
 
 		} else if (tool === 'arrow' && dragStart) {
+			const endTgt = findBindTarget(wx0, wy0)
 			if (Math.hypot(wx - dragStart.x, wy - dragStart.y) > 10) {
 				const op: CanvasElement = {
 					id: currentId, ts: Date.now(), author: userId,
@@ -1151,12 +1390,13 @@
 					data: {
 						x1: dragStart.x, y1: dragStart.y, x2: wx, y2: wy,
 						color, width: lineWidth, lineStyle: arrowStyle, endCap: arrowEndCap,
+						startId: arrowStartBind, endId: endTgt?.id,
 					},
 				}
 				cs.apply(op); pushUndo({ id: currentId, before: null, after: op })
 				socket?.emit('canvas:op', { boardId, op })
 			}
-			arrowPreview = null; dragStart = null; render()
+			arrowPreview = null; dragStart = null; arrowStartBind = undefined; bindHoverId = null; render()
 
 		} else if (tool === 'shape' && dragStart && previewEl) {
 			const snap = { x: snapV(previewEl.x), y: snapV(previewEl.y), w: snapV(previewEl.w), h: snapV(previewEl.h) }
@@ -1211,7 +1451,7 @@
 
 	// ── Move element ──────────────────────────────────────────────────────────
 
-	function moveElement(el: CanvasElement, orig: unknown, dx: number, dy: number): CanvasElement | null {
+	function moveElement(el: CanvasElement, orig: unknown, dx: number, dy: number, keep?: Set<string>): CanvasElement | null {
 		const d = orig as Record<string, number>
 		const ts = Date.now()
 		if (el.kind === 'pen') {
@@ -1224,11 +1464,17 @@
 		}
 		if (el.kind === 'arrow') {
 			const od = orig as ArrowData
-			return { ...el, ts, data: { ...od, x1: od.x1 + dx, y1: od.y1 + dy, x2: od.x2 + dx, y2: od.y2 + dy } }
+			const r = resolveEnds(od)
+			return { ...el, ts, data: { ...od, x1: r.x1 + dx, y1: r.y1 + dy, x2: r.x2 + dx, y2: r.y2 + dy,
+				startId: od.startId && keep?.has(od.startId) ? od.startId : undefined,
+				endId:   od.endId   && keep?.has(od.endId)   ? od.endId   : undefined } }
 		}
 		if (el.kind === 'connector') {
 			const od = orig as ConnectorData
-			return { ...el, ts, data: { ...od, x1: od.x1 + dx, y1: od.y1 + dy, x2: od.x2 + dx, y2: od.y2 + dy } }
+			const r = resolveEnds(od)
+			return { ...el, ts, data: { ...od, x1: r.x1 + dx, y1: r.y1 + dy, x2: r.x2 + dx, y2: r.y2 + dy,
+				startId: od.startId && keep?.has(od.startId) ? od.startId : undefined,
+				endId:   od.endId   && keep?.has(od.endId)   ? od.endId   : undefined } }
 		}
 		return null
 	}
@@ -1250,7 +1496,7 @@
 	}
 
 	function hitTestAll(wx: number, wy: number): CanvasElement | undefined {
-		return [...cs.snapshot()].reverse().find(el => hitTest(el, wx, wy, 8 / transform.scale))
+		return [...cs.snapshot()].reverse().find(el => hitTest(el, wx, wy, (touchMode ? 18 : 8) / transform.scale))
 	}
 
 	function hitTest(el: CanvasElement, wx: number, wy: number, r: number): boolean {
@@ -1271,7 +1517,7 @@
 			return wx >= d.x - r && wx <= d.x + 600 && wy >= d.y - (d.fontSize ?? 18) - r && wy <= d.y + r
 		}
 		if (el.kind === 'arrow') {
-			const d = el.data as ArrowData
+			const d = { ...(el.data as ArrowData), ...resolveEnds(el.data as ArrowData) }
 			const ddx = d.x2 - d.x1, ddy = d.y2 - d.y1
 			const len2 = ddx * ddx + ddy * ddy
 			if (len2 === 0) return Math.hypot(wx - d.x1, wy - d.y1) < r
@@ -1283,7 +1529,7 @@
 			return wx >= d.x - r && wx <= d.x + d.w + r && wy >= d.y - r && wy <= d.y + d.h + r
 		}
 		if (el.kind === 'connector') {
-			const d = el.data as ConnectorData
+			const d = { ...(el.data as ConnectorData), ...resolveEnds(el.data as ConnectorData) }
 			const ddx = d.x2 - d.x1, ddy = d.y2 - d.y1
 			const len2 = ddx * ddx + ddy * ddy
 			if (len2 === 0) return Math.hypot(wx - d.x1, wy - d.y1) < r
@@ -1304,11 +1550,11 @@
 			return { x, y, w: Math.max(...xs) - x || 1, h: Math.max(...ys) - y || 1 }
 		}
 		if (el.kind === 'arrow') {
-			const d = el.data as ArrowData
+			const d = resolveEnds(el.data as ArrowData)
 			return { x: Math.min(d.x1, d.x2), y: Math.min(d.y1, d.y2), w: Math.abs(d.x2 - d.x1) || 1, h: Math.abs(d.y2 - d.y1) || 1 }
 		}
 		if (el.kind === 'connector') {
-			const d = el.data as ConnectorData
+			const d = resolveEnds(el.data as ConnectorData)
 			return { x: Math.min(d.x1, d.x2), y: Math.min(d.y1, d.y2), w: Math.abs(d.x2 - d.x1) || 1, h: Math.abs(d.y2 - d.y1) || 1 }
 		}
 		if (el.kind === 'text') {
@@ -1802,23 +2048,7 @@
 		if ((e.ctrlKey || e.metaKey) && e.key === 'd') {
 			// Bloquer le raccourci navigateur "Ajouter aux favoris" même sans sélection
 			e.preventDefault()
-			if (selectedIds.size > 0) {
-				const ts = Date.now()
-				const newIds = new Set<string>()
-				for (const id of selectedIds) {
-					const el = cs.elements.get(id)
-					if (!el || el.deleted || el.locked) continue
-					// Décalage +20/+20 via moveElement — gère pen/sticky/shape/arrow/connector
-					const moved = moveElement(el, el.data, 20, 20)
-					if (!moved) continue
-					const clone = { ...moved, id: crypto.randomUUID(), ts }
-					cs.apply(clone)
-					pushUndo({ id: clone.id, before: null, after: clone })
-					socket?.emit('canvas:op', { boardId, op: clone })
-					newIds.add(clone.id)
-				}
-				if (newIds.size > 0) { selectedIds = newIds; render() }
-			}
+			duplicateSelected()
 		}
 		if ((e.key === 'g' || e.key === 'G') && !overlayEdit) { showGrid = !showGrid; render() }
 		if (!e.ctrlKey && !e.metaKey && !overlayEdit && !frameNameOverlay) {
@@ -1837,27 +2067,48 @@
 			else if (k === 'e') tool = 'eraser'
 		}
 		if (e.key === 'Escape') {
-			if (connectorFirstPt)   { connectorFirstPt = null; render(); return }
+			if (connectorFirstPt)   { connectorFirstPt = null; connectorFirstBind = undefined; connectorHover = null; bindHoverId = null; render(); return }
 			if (overlayEdit)        { overlayEdit = null; return }
 			if (frameNameOverlay)   { frameNameOverlay = null; return }
 			if (lassoStart)         { lassoStart = null; lassoEnd = null; render(); return }
 			if (selectedIds.size > 0) { selectedIds = new Set(); render(); return }
 			requestClose()
 		}
-		if (e.key === 'Delete' && selectedIds.size > 0) {
-			const ts = Date.now()
-			for (const id of selectedIds) {
-				const el = cs.elements.get(id)
-				if (el && !el.deleted && !el.locked) {
-					const del = { ...el, deleted: true, ts }
-					pushUndo({ id, before: el, after: del })
-					cs.apply(del); socket?.emit('canvas:op', { boardId, op: del })
-				}
-			}
-			selectedIds = new Set(); render()
-		}
+		if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.size > 0) deleteSelected()
 		if (e.key === 'Enter' && overlayEdit) { e.preventDefault(); submitOverlay() }
 	}
+	function duplicateSelected() {
+		if (selectedIds.size === 0) return
+		const ts = Date.now()
+		const newIds = new Set<string>()
+		for (const id of selectedIds) {
+			const el = cs.elements.get(id)
+			if (!el || el.deleted || el.locked) continue
+			// Décalage +20/+20 via moveElement — gère pen/sticky/shape/arrow/connector
+			const moved = moveElement(el, el.data, 20, 20)
+			if (!moved) continue
+			const clone = { ...moved, id: crypto.randomUUID(), ts }
+			cs.apply(clone)
+			pushUndo({ id: clone.id, before: null, after: clone })
+			socket?.emit('canvas:op', { boardId, op: clone })
+			newIds.add(clone.id)
+		}
+		if (newIds.size > 0) { selectedIds = newIds; render() }
+	}
+
+	function deleteSelected() {
+		const ts = Date.now()
+		for (const id of selectedIds) {
+			const el = cs.elements.get(id)
+			if (el && !el.deleted && !el.locked) {
+				const del = { ...el, deleted: true, ts }
+				pushUndo({ id, before: el, after: del })
+				cs.apply(del); socket?.emit('canvas:op', { boardId, op: del })
+			}
+		}
+		selectedIds = new Set(); render()
+	}
+
 	function onKeyup(e: KeyboardEvent) {
 		if (e.code === 'Space') spaceDown = false
 	}
@@ -1876,6 +2127,8 @@
 			render()
 		})
 		ro.observe(containerEl)
+		touchMode = window.matchMedia('(pointer: coarse)').matches
+		if (window.innerWidth <= 768) rightPanelOpen = false   // mobile : panneau droit replié
 
 		socket?.on('canvas:snapshot',  handleSnapshot)
 		socket?.on('canvas:op',        handleRemoteOp)
@@ -1963,6 +2216,7 @@
 >
 	<!-- ── Left toolbar ─────────────────────────────────────────────────────── -->
 	<div
+		class="nx-left"
 		style="display:flex; align-items:center; padding:0 10px; flex-shrink:0; z-index:20;"
 		role="presentation"
 		onmousedown={(e) => e.stopPropagation()}
@@ -2002,7 +2256,8 @@
 			onpointerdown={onPointerDown}
 			onpointermove={onPointerMove}
 			onpointerup={onPointerUp}
-			onpointerleave={onPointerUp}
+			onpointercancel={onPointerUp}
+			onpointerleave={(e) => { if (e.pointerType === 'mouse') onPointerUp(e) }}
 			onwheel={onWheel}
 			ondragover={(e) => e.preventDefault()}
 			ondrop={handleCanvasDrop}
@@ -2023,7 +2278,7 @@
 
 		<!-- ── Top bar (contextual tool options) — masquée en lecture seule ── -->
 		{#if !readOnly}
-		<div role="presentation" style="position:absolute; top:12px; left:50%; transform:translateX(-50%); z-index:20; pointer-events:auto;"
+		<div role="presentation" class="nx-topbar" style="position:absolute; top:12px; left:50%; transform:translateX(-50%); z-index:20; pointer-events:auto;"
 		     onmousedown={(e) => e.stopPropagation()}>
 			<CanvasTopBar
 				bind:tool
@@ -2068,7 +2323,7 @@
 		{/if}
 
 		<!-- ── Header badge ── -->
-		<div style="position:absolute; top:12px; left:12px; z-index:10; pointer-events:none;">
+		<div class="nx-badge" style="position:absolute; top:12px; left:12px; z-index:10; pointer-events:none;">
 			<div class="flex items-center gap-1.5 bg-gray-900/80 backdrop-blur px-3 py-1.5 rounded-full
 			             border border-violet-500/30 text-xs font-semibold text-violet-300">
 				<span class="w-2 h-2 rounded-full bg-violet-400 animate-pulse"></span>
@@ -2078,7 +2333,7 @@
 
 		<!-- ── Nouveautés depuis la dernière visite (cliquer = aller dessus) ── -->
 		{#if newCount > 0}
-			<button onclick={focusNewElements} title={tFn('canvas_r.center_new')}
+			<button class="nx-new" onclick={focusNewElements} title={tFn('canvas_r.center_new')}
 			        style="position:absolute; top:52px; left:12px; z-index:30; pointer-events:auto; cursor:pointer; border:none;
 			               display:flex; align-items:center; gap:6px; padding:7px 13px; border-radius:999px;
 			               background:rgba(251,191,36,.2); border:1px solid rgba(251,191,36,.65); backdrop-filter:blur(8px);
@@ -2088,7 +2343,7 @@
 		{/if}
 
 		<!-- ── Bottom bar ── -->
-		<div role="presentation" style="position:absolute; bottom:12px; left:50%; transform:translateX(-50%); z-index:20;"
+		<div role="presentation" class="nx-bottombar" style="position:absolute; bottom:12px; left:50%; transform:translateX(-50%); z-index:20;"
 		     onmousedown={(e) => e.stopPropagation()}>
 			<CanvasBottomBar
 				{transform}
@@ -2108,6 +2363,7 @@
 		<!-- ── Minimap + Brainwave Sync ── -->
 		<div
 			role="presentation"
+			class="nx-minimap"
 			style="position:absolute; bottom:70px; right:12px; z-index:20; pointer-events:auto;"
 			onmousedown={(e) => e.stopPropagation()}
 		>
@@ -2153,6 +2409,21 @@
 				</button>
 			</div>
 		</div>
+
+		<!-- ── Actions sur la sélection (tactile : pas de clavier) ── -->
+		{#if !readOnly && selectedIds.size > 0 && tool === 'select'}
+			<div role="presentation" class="nx-selbar" onmousedown={(e) => e.stopPropagation()}>
+				<button onclick={duplicateSelected} title="Duplicar" aria-label="Duplicar">
+					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="18" height="18"><rect x="9" y="9" width="11" height="11" rx="2"/><path stroke-linecap="round" d="M5 15V6a2 2 0 012-2h9"/></svg>
+				</button>
+				<button class="danger" onclick={deleteSelected} title="Excluir" aria-label="Excluir">
+					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="18" height="18"><path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.35 9m-4.78 0L9.26 9m9.97-3.21c.34.05.68.1 1.02.17M18.23 5.79l-.87 12.14A2.25 2.25 0 0115.12 20H8.88a2.25 2.25 0 01-2.24-2.07L5.77 5.79m14.46 0a48.1 48.1 0 00-3.48-.4m-12 .57c.34-.06.68-.12 1.02-.17m0 0a48.1 48.1 0 013.48-.4m7.5 0v-.92c0-1.18-.91-2.16-2.09-2.2a51.96 51.96 0 00-3.32 0c-1.18.04-2.09 1.02-2.09 2.2v.92m7.5 0a48.67 48.67 0 00-7.5 0"/></svg>
+				</button>
+				<button onclick={() => { selectedIds = new Set(); render() }} title="Desmarcar" aria-label="Desmarcar">
+					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="18" height="18"><path stroke-linecap="round" d="M6 18L18 6M6 6l12 12"/></svg>
+				</button>
+			</div>
+		{/if}
 
 		<!-- ── Loading indicator ── -->
 		{#if !synced}
@@ -2266,6 +2537,8 @@
 	<!-- ── Right panel (peers + chat) ───────────────────────────────────────── -->
 	<div
 		role="presentation"
+		class="nx-right"
+		class:nx-right-closed={!rightPanelOpen}
 		style="height:100%; flex-shrink:0;"
 		onmousedown={(e) => e.stopPropagation()}
 	>
@@ -2323,6 +2596,37 @@
 </div>
 
 <style>
+	.nx-selbar {
+		position: absolute; left: 50%; transform: translateX(-50%); bottom: 70px; z-index: 22;
+		display: flex; gap: 4px; padding: 5px;
+		background: rgba(10,10,18,.94); backdrop-filter: blur(16px);
+		border: 1px solid rgba(255,255,255,.08); border-radius: 12px;
+		box-shadow: 0 4px 20px rgba(0,0,0,.5);
+	}
+	.nx-selbar button {
+		width: 40px; height: 40px; border: none; border-radius: 9px; cursor: pointer;
+		background: transparent; color: #cbd5e1; display: flex; align-items: center; justify-content: center;
+	}
+	.nx-selbar button:hover { background: rgba(255,255,255,.08); }
+	.nx-selbar button.danger { color: #f87171; }
+
+	/* ── Mobile ─────────────────────────────────────────────────────────── */
+	@media (max-width: 768px) {
+		.nx-left {
+			position: absolute !important; left: 0; right: 0; bottom: 0;
+			padding: 0 8px 8px !important; z-index: 25 !important;
+			pointer-events: none;
+		}
+		.nx-left > :global(*) { pointer-events: auto; }
+		.nx-topbar { max-width: calc(100vw - 16px); }
+		.nx-bottombar { bottom: 74px !important; max-width: calc(100vw - 16px); }
+		.nx-selbar { bottom: 130px; }
+		.nx-badge, .nx-minimap { display: none !important; }
+		.nx-new { top: 78px !important; }
+		.nx-right { position: absolute !important; right: 0; top: 0; height: 100% !important; z-index: 60 !important; }
+		.nx-right-closed { top: 70px !important; height: 44px !important; }
+	}
+
 	.minimap-wrap {
 		background: rgba(10, 10, 18, 0.9);
 		backdrop-filter: blur(16px);

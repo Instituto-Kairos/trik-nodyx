@@ -64,6 +64,8 @@ export type ArrowData = {
   lineStyle?: 'solid' | 'dashed' | 'dotted'
   startCap?:  'none' | 'arrow' | 'dot'
   endCap?:    'arrow' | 'none' | 'dot'
+  startId?:   string   // élément auquel le début est attaché
+  endId?:     string   // élément auquel la fin est attachée
 }
 
 export type ImageData = {
@@ -94,6 +96,8 @@ export type ConnectorData = {
   width:    number
   startCap: 'none' | 'arrow' | 'dot'
   endCap:   'none' | 'arrow' | 'dot'
+  startId?: string
+  endId?:   string
 }
 
 export type CanvasElement = {
