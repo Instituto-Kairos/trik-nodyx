@@ -49,6 +49,8 @@ export interface CharacterSheet {
   }[]
   /** Bônus de XP manuais (trik_021), mais recentes primeiro. */
   xpGrants: { id: string; xp: number; reason: string | null; granted_by: string | null; created_at: string }[]
+  /** Inventário (trik_032), na ordem em que entrou. */
+  inventory: { id: string; name: string; quantity: number; notes: string | null; added_by: string | null; created_at: string }[]
 }
 
 /** null = personagem não existe. */
@@ -66,7 +68,7 @@ export async function getCharacterSheet(characterId: string): Promise<CharacterS
   if (!row) return null
   const { player_name, username, ...character } = row
 
-  const [progressRes, bonusesRes, weaponsRes, knowledgesRes, scenesRes, grantsRes, traits, pantheonEffects, ...catalogs] = await Promise.all([
+  const [progressRes, bonusesRes, weaponsRes, knowledgesRes, scenesRes, grantsRes, inventoryRes, traits, pantheonEffects, ...catalogs] = await Promise.all([
     db.query(`SELECT * FROM trik_character_progress WHERE character_id = $1`, [characterId]),
     db.query(
       `SELECT b.*, pa.name AS pantheon_name, d.name AS deity_name,
@@ -110,6 +112,13 @@ export async function getCharacterSheet(characterId: string): Promise<CharacterS
          FROM trik_xp_grants g LEFT JOIN users u ON u.id = g.granted_by
         WHERE g.character_id = $1
         ORDER BY g.created_at DESC LIMIT 15`,
+      [characterId]
+    ),
+    db.query(
+      `SELECT i.id, i.name, i.quantity, i.notes, u.username AS added_by, i.created_at
+         FROM trik_character_items i LEFT JOIN users u ON u.id = i.added_by
+        WHERE i.character_id = $1
+        ORDER BY i.created_at, i.name`,
       [characterId]
     ),
     listCharacterTraits(characterId),
@@ -162,5 +171,6 @@ export async function getCharacterSheet(characterId: string): Promise<CharacterS
     mastery:  { weapons: weaponsRes.rows, knowledges: knowledgesRes.rows },
     recentScenes: scenesRes.rows,
     xpGrants:     grantsRes.rows,
+    inventory:    inventoryRes.rows,
   }
 }

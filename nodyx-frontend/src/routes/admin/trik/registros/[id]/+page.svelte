@@ -96,6 +96,14 @@
 		}
 		return async ({ update }) => update({ reset: false });
 	};
+	const inventory = $derived((sheet.inventory ?? []) as { id: string; name: string; quantity: number; notes: string | null; added_by: string | null; created_at: string }[]);
+	const confirmRemoveItem = (name: string): SubmitFunction => ({ cancel }) => {
+		if (!confirm(`Remover "${name}" do inventário?`)) {
+			cancel();
+			return;
+		}
+		return async ({ update }) => update({ reset: false });
+	};
 	const keepOpen: SubmitFunction = () => async ({ update }) => update({ reset: false });
 	const card = 'rounded-xl border border-gray-800 bg-gray-900/40 p-4 space-y-2';
 	const title = 'text-[10px] font-bold uppercase tracking-widest text-gray-500';
@@ -299,6 +307,46 @@
 				{/each}
 			</ul>
 		{/if}
+	</section>
+
+	<section class={card}>
+		<h2 class={title}>Inventário</h2>
+		{#if inventory.length > 0}
+			<ul class="divide-y divide-gray-800 text-sm">
+				{#each inventory as item (item.id)}
+					<li class="py-1.5">
+						<form method="POST" action="?/removeItem" use:enhance={confirmRemoveItem(item.name)} class="flex items-center gap-2">
+							<input type="hidden" name="itemId" value={item.id} />
+							<span class="text-white">{item.name}</span>
+							{#if item.quantity > 1}<span class="text-xs text-gray-400">×{item.quantity}</span>{/if}
+							{#if item.notes}<span class="text-[11px] text-gray-500">· {item.notes}</span>{/if}
+							<span class="ml-auto text-[11px] text-gray-600 whitespace-nowrap">{item.added_by ? `@${item.added_by} · ` : ''}{fmtDateTime(item.created_at)}</span>
+							<button type="submit" aria-label="Remover {item.name}" class="text-xs text-gray-500 hover:text-red-400">Remover</button>
+						</form>
+					</li>
+				{/each}
+			</ul>
+		{:else}
+			<p class="text-sm text-gray-600">Inventário vazio.</p>
+		{/if}
+		<form method="POST" action="?/addItem" use:enhance class="flex flex-wrap gap-2 border-t border-gray-800 pt-2">
+			<input
+				type="text" name="name" maxlength="120" required placeholder="Item"
+				aria-label="Nome do item"
+				class="flex-1 min-w-40 rounded bg-gray-800 border border-gray-700 px-2 py-1 text-xs text-white"
+			/>
+			<input
+				type="number" name="quantity" min="1" max="100000" step="1" value="1"
+				aria-label="Quantidade"
+				class="w-20 rounded bg-gray-800 border border-gray-700 px-2 py-1 text-xs text-white"
+			/>
+			<input
+				type="text" name="notes" maxlength="300" placeholder="Observação (opcional)"
+				aria-label="Observação"
+				class="flex-1 min-w-40 rounded bg-gray-800 border border-gray-700 px-2 py-1 text-xs text-white"
+			/>
+			<button type="submit" class="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-xs text-white">Adicionar</button>
+		</form>
 	</section>
 
 	<section class={card}>

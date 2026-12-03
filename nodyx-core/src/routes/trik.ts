@@ -374,6 +374,16 @@ const MasteryGrantBody = z.object({
   itemId: z.string().uuid(),
   units:  z.number().min(0).max(1000).multipleOf(0.01),
 })
+// Inventário (ficha completa, trik_032). Item em texto livre.
+const InventoryItemBody = z.object({
+  name:     z.string().trim().min(1).max(120),
+  quantity: z.number().int().min(1).max(100000).default(1),
+  notes:    z.string().trim().max(300).optional(),
+})
+const InventoryItemParams = z.object({
+  id:     z.string().uuid(),
+  itemId: z.string().uuid(),
+})
 const CharacterMasteryParams = z.object({
   id:     z.string().uuid(),
   kind:   z.enum(TrikMastery.MASTERY_KINDS),
@@ -1283,6 +1293,36 @@ export async function trikAdminPlugin(app: FastifyInstance) {
     if (!await TrikMastery.deleteCharacterMastery(kind, id, itemId)) {
       return reply.code(404).send({ error: 'O personagem não tem esse item', code: 'NOT_FOUND' })
     }
+    return reply.code(204).send()
+  })
+
+  // Inventário: adicionar e remover itens (ficha completa).
+  app.post('/characters/:id/inventory', {
+    preHandler: validate({ params: IdParams, body: InventoryItemBody }),
+  }, async (request, reply) => {
+    const { id } = request.params as z.infer<typeof IdParams>
+    const { name, quantity, notes } = request.body as z.infer<typeof InventoryItemBody>
+    try {
+      const { rows } = await db.query(
+        `INSERT INTO trik_character_items (character_id, name, quantity, notes, added_by)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id, name, quantity, notes, created_at`,
+        [id, name, quantity, notes || null, request.user!.userId]
+      )
+      return reply.code(201).send({ item: rows[0] })
+    } catch (err: any) {
+      if (err?.code === '23503') return reply.code(404).send({ error: 'Personagem não encontrado', code: 'NOT_FOUND' })
+      throw err
+    }
+  })
+
+  app.delete('/characters/:id/inventory/:itemId', {
+    preHandler: validate({ params: InventoryItemParams }),
+  }, async (request, reply) => {
+    const { id, itemId } = request.params as z.infer<typeof InventoryItemParams>
+    const { rowCount } = await db.query(
+      `DELETE FROM trik_character_items WHERE id = $1 AND character_id = $2`, [itemId, id]
+    )
+    if (!rowCount) return reply.code(404).send({ error: 'Item não encontrado', code: 'NOT_FOUND' })
     return reply.code(204).send()
   })
 

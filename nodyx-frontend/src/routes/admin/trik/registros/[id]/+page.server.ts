@@ -110,6 +110,34 @@ export const actions: Actions = {
 		return { ok: true };
 	},
 
+	addItem: async ({ request, fetch, cookies, params }) => {
+		const form = await request.formData();
+		const name = String(form.get('name') ?? '').trim();
+		const rawQty = String(form.get('quantity') ?? '').trim();
+		const quantity = rawQty ? Number(rawQty) : 1;
+		const notes = String(form.get('notes') ?? '').trim();
+		if (!name) return fail(400, { error: 'Informe o nome do item' });
+		if (!Number.isInteger(quantity) || quantity < 1) return fail(400, { error: 'Quantidade inválida' });
+		const res = await apiFetch(fetch, `/admin/trik/characters/${params.id}/inventory`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cookies.get('token')}` },
+			body: JSON.stringify({ name, quantity, ...(notes && { notes }) })
+		});
+		if (!res.ok) return fail(400, { error: await errorOf(res, 'Erro ao adicionar o item') });
+		return { ok: true };
+	},
+
+	removeItem: async ({ request, fetch, cookies, params }) => {
+		const itemId = String((await request.formData()).get('itemId') ?? '');
+		if (!itemId) return fail(400, { error: 'Item inválido' });
+		const res = await apiFetch(fetch, `/admin/trik/characters/${params.id}/inventory/${itemId}`, {
+			method: 'DELETE',
+			headers: { Authorization: `Bearer ${cookies.get('token')}` }
+		});
+		if (!res.ok) return fail(400, { error: await errorOf(res, 'Erro ao remover o item') });
+		return { ok: true };
+	},
+
 	removeTrait: async ({ request, fetch, cookies, params }) => {
 		const form = await request.formData();
 		const kind = String(form.get('kind') ?? '');
