@@ -1,813 +1,315 @@
 <script lang="ts">
 	import type { PageData, ActionData } from './$types'
-	import { goto } from '$app/navigation'
-	import { page } from '$app/state'
 	import { enhance } from '$app/forms'
-	import { PUBLIC_API_URL } from '$app/env/public'
-	import { untrack } from 'svelte'
-	import { t } from '$lib/i18n'
-
-	const tFn = $derived($t)
+	import type { SubmitFunction } from '$app/forms'
+	import { onMount } from 'svelte'
 
 	let { data, form }: { data: PageData; form: ActionData } = $props()
 
-	// Local mutable copy of seeds for optimistic updates
-	let seeds = $state(untrack(() => data.seeds.map((s: any) => ({ ...s }))))
+	interface Species {
+		id: string; name: string; kind: 'erva' | 'flor' | 'outro'; icon: string; description: string | null
+		water_window_hours: number; required_waters: number; required_hours: number; yield_quantity: number
+	}
+	interface Plant {
+		id: string; species_id: string; name: string; kind: string; icon: string
+		planted_at: string; mature_at: string; water_count: number; planter_username: string | null
+		water_window_hours: number; required_waters: number; required_hours: number; yield_quantity: number
+		ready: boolean; my_waters_in_window: number; next_water_at: string | null
+	}
+	interface InvItem { species_id: string; name: string; kind: string; icon: string; quantity: number; withdrawable: boolean }
+	interface Withdrawal { id: string; species_name: string; quantity: number; character_name: string; created_at: string; withdrawn_by_username: string | null }
 
-	// labelKey résolu via tFn dans le template (réactif à la locale).
-	const CATEGORIES = [
-		{ value: '', labelKey: 'garden.cat.all' },
-		{ value: 'feature', labelKey: 'garden.cat.feature' },
-		{ value: 'design',  labelKey: 'garden.cat.design' },
-		{ value: 'plugin',  labelKey: 'garden.cat.plugin' },
-		{ value: 'event',   labelKey: 'garden.cat.event' },
-	]
+	const species = $derived((data.species ?? []) as Species[])
+	const plants = $derived((data.plants ?? []) as Plant[])
+	const inventory = $derived((data.inventory ?? []) as InvItem[])
+	const withdrawals = $derived((data.withdrawals ?? []) as Withdrawal[])
+	const characters = $derived((data.me?.characters ?? []) as { id: string; name: string }[])
+	const allowance = $derived((data.me?.waters_per_window ?? 0) as number)
 
-	const CATEGORY_ICONS: Record<string, string> = {
-		'': '◈', feature: '✦', design: '◉', plugin: '◈', event: '◆'
+	const KIND = { erva: '🌿 Erva', flor: '🌸 Flor', outro: '📦 Outro' } as Record<string, string>
+
+	// relógio para barras e contagens regressivas
+	let now = $state(Date.now())
+	onMount(() => {
+		const t = setInterval(() => (now = Date.now()), 30_000)
+		return () => clearInterval(t)
+	})
+
+	function progress(p: Plant) {
+		const w = p.required_waters === 0 ? 1 : Math.min(p.water_count / p.required_waters, 1)
+		const elapsed = (now - new Date(p.planted_at).getTime()) / 3600_000
+		const h = p.required_hours === 0 ? 1 : Math.min(elapsed / p.required_hours, 1)
+		return { w, h, total: Math.min(w, h) }
 	}
 
-	const STAGE_META: Record<string, { icon: string; labelKey: string; dot: string }> = {
-		germe:  { icon: '🌱', labelKey: 'garden.stage.germe',  dot: 'var(--nx-ok)' },
-		pousse: { icon: '🌿', labelKey: 'garden.stage.pousse', dot: 'var(--nx-ok)' },
-		fleur:  { icon: '🌸', labelKey: 'garden.stage.fleur',  dot: '#f472b6' },
-		fruit:  { icon: '🍎', labelKey: 'garden.stage.fruit',  dot: 'var(--nx-bad)' },
+	function stage(p: Plant) {
+		if (p.ready) return { icon: p.icon, label: 'Pronta para colher' }
+		const t = progress(p).total
+		if (t < 0.25) return { icon: '🫘', label: 'Semente' }
+		if (t < 0.5) return { icon: '🌱', label: 'Broto' }
+		if (t < 0.75) return { icon: '🌿', label: 'Muda' }
+		return { icon: '🪴', label: 'Quase lá' }
 	}
 
-	let showForm   = $state(false)
-	$effect(() => { if (form?.error) showForm = true; })
-	let wateringId = $state<string | null>(null)
-	let toast      = $state<{ msg: string; emoji: string } | null>(null)
-	let toastTimer = $state<ReturnType<typeof setTimeout> | null>(null)
-
-	// msgKey résolu via tFn au moment de l'affichage (voir showToast).
-	const PATIENCE_QUOTES = [
-		{ msgKey: 'garden.water.watered', emoji: '🌿' },
-		{ msgKey: 'garden.water.gentle',  emoji: '🐟' },
-		{ msgKey: 'garden.water.voted',   emoji: '⏳' },
-		{ msgKey: 'garden.water.empty',   emoji: '❤️' },
-	]
-
-	function showToast(msg: string, emoji: string) {
-		if (toastTimer) clearTimeout(toastTimer)
-		toast = { msg, emoji }
-		toastTimer = setTimeout(() => { toast = null }, 4000)
+	function until(iso: string | null) {
+		if (!iso) return ''
+		const ms = new Date(iso).getTime() - now
+		if (ms <= 0) return 'agora'
+		const m = Math.ceil(ms / 60_000)
+		if (m < 60) return `${m} min`
+		const h = Math.floor(m / 60)
+		return h < 48 ? `${h}h ${m % 60}min` : `${Math.floor(h / 24)}d ${h % 24}h`
 	}
 
-	function applyCategory(cat: string) {
-		const u = new URL(page.url.href)
-		if (cat) u.searchParams.set('category', cat)
-		else u.searchParams.delete('category')
-		u.searchParams.delete('offset')
-		goto(u.toString())
-	}
+	const fmt = (iso: string) => new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
 
-	async function waterSeed(seedId: string) {
-		if (!data.token) { goto('/auth/login?redirectTo=/garden'); return }
-		wateringId = seedId
-		const res = await fetch(`${PUBLIC_API_URL}/api/v1/garden/seeds/${seedId}/water`, {
-			method:  'POST',
-			headers: { Authorization: `Bearer ${data.token}` },
-		})
-		wateringId = null
-		if (res.status === 409) {
-			const q = PATIENCE_QUOTES[Math.floor(Math.random() * PATIENCE_QUOTES.length)]
-			showToast(tFn(q.msgKey), q.emoji)
-			return
-		}
-		const seed = seeds.find((s: any) => s.id === seedId)
-		if (seed) {
-			seed.watered_by_me = true
-			seed.water_count += 1
+	let busy = $state<string | null>(null)
+	const act = (key: string): SubmitFunction => () => {
+		busy = key
+		return async ({ update }) => {
+			await update({ reset: false })
+			busy = null
 		}
 	}
 
-	function growthPercent(stage: string, count: number): number {
-		if (stage === 'germe')  return Math.min((count / 10)  * 100, 100)
-		if (stage === 'pousse') return Math.min(((count - 10)  / 40)  * 100, 100)
-		if (stage === 'fleur')  return Math.min(((count - 50)  / 150) * 100, 100)
-		return 100
+	let withdrawFor = $state<InvItem | null>(null)
+	let wQty = $state(1)
+	let wChar = $state('')
+	function openWithdraw(item: InvItem) {
+		withdrawFor = item
+		wQty = 1
+		wChar = characters[0]?.id ?? ''
 	}
+	const afterWithdraw: SubmitFunction = () => {
+		busy = 'withdraw'
+		return async ({ result, update }) => {
+			await update({ reset: false })
+			busy = null
+			if (result.type === 'success') withdrawFor = null
+		}
+	}
+
+	let tab = $state<'estufa' | 'inventario' | 'registro'>('estufa')
+	const msg = $derived(form as { ok?: string; error?: string } | null)
 </script>
 
-<svelte:head>
-	<title>{tFn('garden.meta_title')}</title>
-</svelte:head>
+<svelte:head><title>Estufa</title></svelte:head>
 
-<!-- Toast -->
-{#if toast}
-	<div class="garden-toast">
-		<span class="toast-emoji">{toast.emoji}</span>
-		<p class="toast-msg">{toast.msg}</p>
-		<button onclick={() => toast = null} class="toast-close">✕</button>
-	</div>
-{/if}
-
-<div class="garden-root">
-
-	<!-- ── Sticky Header ─────────────────────────────────────────────────────── -->
-	<header class="garden-header">
-		<div class="garden-header-inner">
-			<div class="garden-header-left">
-				<div class="garden-header-icon">🌱</div>
-				<div>
-					<h1 class="garden-title">{tFn('garden.title_h1')}</h1>
-					<p class="garden-sub">{tFn('garden.subtitle')}</p>
-				</div>
-			</div>
-			<button
-				onclick={() => showForm = !showForm}
-				class="garden-plant-btn"
-				class:garden-plant-btn--active={showForm}
-			>
-				<span class="btn-icon">+</span>
-				<span>{tFn('garden.plant')}</span>
-			</button>
+<div class="estufa">
+	<header class="head">
+		<div>
+			<h1>🏡 Estufa</h1>
+			<p class="sub">
+				Plante, regue e colha juntos. Você pode regar cada planta <b>{allowance}×</b> por janela
+				(1 rega por personagem seu).
+			</p>
 		</div>
-
-		<!-- Category tabs -->
-		<div class="garden-tabs">
-			{#each CATEGORIES as cat}
-				<button
-					onclick={() => applyCategory(cat.value)}
-					class="garden-tab"
-					class:garden-tab--active={data.category === cat.value}
-				>
-					<span class="tab-icon">{CATEGORY_ICONS[cat.value]}</span>
-					{tFn(cat.labelKey)}
-				</button>
-			{/each}
-		</div>
+		<nav class="tabs">
+			<button class:on={tab === 'estufa'} onclick={() => (tab = 'estufa')}>Canteiros ({plants.length})</button>
+			<button class:on={tab === 'inventario'} onclick={() => (tab = 'inventario')}>Inventário</button>
+			<button class:on={tab === 'registro'} onclick={() => (tab = 'registro')}>Registro de saques</button>
+		</nav>
 	</header>
 
-	<!-- ── Form ──────────────────────────────────────────────────────────────── -->
-	{#if showForm}
-		<div class="garden-form-wrap">
-			<div class="garden-form-card">
-				<div class="form-card-header">
-					<span class="form-card-dot"></span>
-					<h2 class="form-card-title">{tFn('garden.new_seed')}</h2>
-					<button onclick={() => showForm = false} class="form-card-close">✕</button>
-				</div>
-
-				{#if form?.error}
-					<div class="form-error">{form.error}</div>
-				{/if}
-
-				<form method="POST" action="?/plant" use:enhance={() => {
-					return async ({ result, update }) => {
-						if (result.type === 'success' && (result.data as { planted?: boolean })?.planted) {
-							showForm = false
-							await update({ reset: true })
-							seeds = data.seeds.map((s: any) => ({ ...s }))
-						}
-					}
-				}} class="form-grid">
-					<div class="form-field form-field--full">
-						<label for="garden-title" class="form-label">{tFn('garden.title_label')} <span class="form-required">*</span></label>
-						<input id="garden-title" name="title" required maxlength="200"
-							placeholder={tFn('garden.title_ph')}
-							class="form-input" />
-					</div>
-					<div class="form-field form-field--full">
-						<label for="garden-desc" class="form-label">{tFn('garden.description')}</label>
-						<textarea id="garden-desc" name="description" rows="3"
-							placeholder={tFn('garden.desc_ph')}
-							class="form-input form-textarea"></textarea>
-					</div>
-					<div class="form-field">
-						<label for="garden-cat" class="form-label">{tFn('garden.category')}</label>
-						<select id="garden-cat" name="category" class="form-input form-select">
-							{#each CATEGORIES.slice(1) as cat}
-								<option value={cat.value}>{tFn(cat.labelKey)}</option>
-							{/each}
-						</select>
-					</div>
-					<div class="form-actions">
-						<button type="submit" class="form-submit">{tFn('garden.plant_submit')}</button>
-						<button type="button" onclick={() => showForm = false} class="form-cancel">{tFn('garden.cancel')}</button>
-					</div>
-				</form>
-			</div>
-		</div>
+	{#if data.loadError}
+		<p class="alert bad">Não foi possível carregar a estufa.</p>
+	{/if}
+	{#if msg?.error}<p class="alert bad">{msg.error}</p>{/if}
+	{#if msg?.ok}<p class="alert good">{msg.ok}</p>{/if}
+	{#if allowance === 0 && !data.loadError}
+		<p class="alert bad">Você precisa ter pelo menos um personagem registrado para plantar, regar e colher.</p>
 	{/if}
 
-	<!-- ── Seeds list ─────────────────────────────────────────────────────────── -->
-	<div class="garden-body">
-		{#if seeds.length === 0}
-			<div class="garden-empty">
-				<p class="empty-icon">🏜️</p>
-				<p class="empty-title">{tFn('garden.empty_title')}</p>
-				<p class="empty-sub">{tFn('garden.empty')}</p>
-			</div>
+	{#if tab === 'estufa'}
+		<section class="card">
+			<h2>Plantar</h2>
+			{#if species.length === 0}
+				<p class="muted">O catálogo de sementes ainda está vazio.</p>
+			{:else}
+				<div class="seeds">
+					{#each species as s (s.id)}
+						<form method="POST" action="?/plant" use:enhance={act('plant:' + s.id)} class="seed">
+							<input type="hidden" name="species_id" value={s.id} />
+							<span class="seed-icon">{s.icon}</span>
+							<div class="seed-info">
+								<b>{s.name}</b> <span class="muted small">{KIND[s.kind]}</span>
+								<span class="muted small">
+									💧 {s.required_waters} regas · ⏳ {s.required_hours}h · janela {s.water_window_hours}h · rende {s.yield_quantity}
+								</span>
+								{#if s.description}<span class="muted small">{s.description}</span>{/if}
+							</div>
+							<button class="btn" disabled={allowance === 0 || busy === 'plant:' + s.id}>Plantar</button>
+						</form>
+					{/each}
+				</div>
+			{/if}
+		</section>
+
+		{#if plants.length === 0}
+			<p class="muted center">Nenhum canteiro ocupado. Plante a primeira semente!</p>
 		{:else}
-			<div class="seeds-list">
-				{#each seeds as seed}
-					{@const stage = STAGE_META[seed.growth_stage] ?? STAGE_META.germe}
-					{@const pct   = growthPercent(seed.growth_stage, seed.water_count)}
-					<article class="seed-row" class:seed-row--watered={seed.watered_by_me}>
-						<div class="seed-stage-col">
-							<span class="seed-stage-icon">{stage.icon}</span>
+			<div class="beds">
+				{#each plants as p (p.id)}
+					{@const st = stage(p)}
+					{@const pr = progress(p)}
+					{@const left = Math.max(allowance - p.my_waters_in_window, 0)}
+					{@const full = p.water_count >= p.required_waters}
+					<article class="bed" class:ready={p.ready}>
+						<div class="bed-top">
+							<span class="bed-icon" title={st.label}>{st.icon}</span>
+							<div>
+								<b>{p.name}</b>
+								<div class="muted small">{st.label} · plantada por {p.planter_username ?? '—'}</div>
+							</div>
 						</div>
 
-						<div class="seed-body">
-							<div class="seed-top">
-								<h3 class="seed-title">{seed.title}</h3>
-								<div class="seed-badges">
-									{#if seed.harvest_date}
-										<span class="seed-badge seed-badge--done">{tFn('garden.done_badge')}</span>
+						<div class="meter">
+							<span>💧 {p.water_count}/{p.required_waters}</span>
+							<div class="track"><div class="fill water" style="width:{pr.w * 100}%"></div></div>
+						</div>
+						<div class="meter">
+							<span>⏳ {pr.h >= 1 ? 'tempo ok' : until(p.mature_at)}</span>
+							<div class="track"><div class="fill time" style="width:{pr.h * 100}%"></div></div>
+						</div>
+
+						<div class="bed-actions">
+							{#if p.ready}
+								<form method="POST" action="?/harvest" use:enhance={act('harvest:' + p.id)}>
+									<input type="hidden" name="id" value={p.id} />
+									<button class="btn primary" disabled={allowance === 0 || busy === 'harvest:' + p.id}>🧺 Colher</button>
+								</form>
+							{:else if full}
+								<span class="muted small">Água completa, falta o tempo</span>
+							{:else}
+								<form method="POST" action="?/water" use:enhance={act('water:' + p.id)}>
+									<input type="hidden" name="id" value={p.id} />
+									<button class="btn" disabled={left === 0 || busy === 'water:' + p.id}>💧 Regar</button>
+								</form>
+								<span class="muted small">
+									{#if allowance === 0}
+										sem personagens
+									{:else if left > 0}
+										{left}/{allowance} regas na janela de {p.water_window_hours}h
+									{:else}
+										próxima rega em {until(p.next_water_at)}
 									{/if}
-									<span class="seed-badge" style="color:{stage.dot}; border-color:{stage.dot}33">
-										<span class="badge-dot" style="background:{stage.dot}"></span>
-										{tFn(stage.labelKey)}
-									</span>
-								</div>
-							</div>
-
-							{#if seed.description}
-								<p class="seed-desc">{seed.description}</p>
+								</span>
 							{/if}
-
-							<!-- Growth bar -->
-							<div class="seed-bar-wrap">
-								<div class="seed-bar-track">
-									<div class="seed-bar-fill" style="width:{pct}%; --dot:{stage.dot}"></div>
-								</div>
-								<span class="seed-bar-pct">{Math.round(pct)}%</span>
-							</div>
-						</div>
-
-						<div class="seed-actions">
-							<span class="seed-count">
-								<svg class="seed-count-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-									<path d="M12 2a7 7 0 0 1 7 7c0 5-7 13-7 13S5 14 5 9a7 7 0 0 1 7-7z"/>
-								</svg>
-								{seed.water_count}
-							</span>
-							<button
-								onclick={() => waterSeed(seed.id)}
-								disabled={wateringId === seed.id || seed.watered_by_me}
-								class="water-btn"
-								class:water-btn--done={seed.watered_by_me}
-								class:water-btn--loading={wateringId === seed.id}
-								title={seed.watered_by_me ? tFn('garden.watered') : tFn('garden.water')}
-							>
-								{#if wateringId === seed.id}
-									<span class="water-spinner"></span>
-								{:else if seed.watered_by_me}
-									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" class="water-icon">
-										<polyline points="20 6 9 17 4 12"/>
-									</svg>
-								{:else}
-									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="water-icon">
-										<path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10c0-1.7-.4-3.2-1.2-4.6"/>
-										<path d="M12 6v6l4 2"/>
-									</svg>
-								{/if}
-							</button>
 						</div>
 					</article>
 				{/each}
 			</div>
-
-			{#if seeds.length === 30}
-				<div class="garden-pagination">
-					<a
-						href="?{new URLSearchParams({ category: data.category, offset: String(data.offset + 30) })}"
-						class="pagination-btn"
-					>
-						{tFn('garden.see_more')}
-						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="pag-icon">
-							<path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-						</svg>
-					</a>
-				</div>
-			{/if}
 		{/if}
-	</div>
+	{:else if tab === 'inventario'}
+		<section class="card">
+			<h2>Inventário da estufa</h2>
+			<p class="muted small">Ervas e flores podem ser sacadas para um personagem seu. O saque fica registrado, mas o item não entra automaticamente no inventário do personagem.</p>
+			{#if inventory.length === 0}
+				<p class="muted">Nada colhido ainda.</p>
+			{:else}
+				<ul class="inv">
+					{#each inventory as item (item.species_id)}
+						<li>
+							<span class="seed-icon">{item.icon}</span>
+							<span class="grow"><b>{item.name}</b> <span class="muted small">{KIND[item.kind]}</span></span>
+							<b>{item.quantity}</b>
+							{#if item.withdrawable}
+								<button class="btn" disabled={characters.length === 0} onclick={() => openWithdraw(item)}>Sacar</button>
+							{:else}
+								<span class="muted small">não sacável</span>
+							{/if}
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		</section>
+	{:else}
+		<section class="card">
+			<h2>Registro de saques</h2>
+			{#if withdrawals.length === 0}
+				<p class="muted">Nenhum saque ainda.</p>
+			{:else}
+				<table>
+					<thead><tr><th>Quando</th><th>Item</th><th>Qtd.</th><th>Personagem</th><th>Por</th></tr></thead>
+					<tbody>
+						{#each withdrawals as w (w.id)}
+							<tr>
+								<td>{fmt(w.created_at)}</td><td>{w.species_name}</td><td>{w.quantity}</td>
+								<td>{w.character_name}</td><td>{w.withdrawn_by_username ?? '—'}</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			{/if}
+		</section>
+	{/if}
 </div>
 
+{#if withdrawFor}
+	<div class="modal-bg" role="presentation" onclick={(e) => e.target === e.currentTarget && (withdrawFor = null)}>
+		<form method="POST" action="?/withdraw" use:enhance={afterWithdraw} class="modal">
+			<h2>Sacar {withdrawFor.icon} {withdrawFor.name}</h2>
+			<input type="hidden" name="species_id" value={withdrawFor.species_id} />
+			<label>Quantidade (máx. {withdrawFor.quantity})
+				<input type="number" name="quantity" min="1" max={withdrawFor.quantity} bind:value={wQty} required />
+			</label>
+			<label>Personagem destino
+				<select name="character_id" bind:value={wChar} required>
+					{#each characters as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
+				</select>
+			</label>
+			<div class="modal-actions">
+				<button type="button" class="btn" onclick={() => (withdrawFor = null)}>Cancelar</button>
+				<button class="btn primary" disabled={busy === 'withdraw'}>Registrar saque</button>
+			</div>
+		</form>
+	</div>
+{/if}
+
 <style>
-/* ── Root ──────────────────────────────────────────────────────────────────── */
-.garden-root {
-	flex: 1 0 auto;
-	display: flex;
-	flex-direction: column;
-}
-
-/* ── Toast ─────────────────────────────────────────────────────────────────── */
-.garden-toast {
-	position: fixed;
-	bottom: 1.5rem;
-	left: 50%;
-	transform: translateX(-50%);
-	z-index: 50;
-	display: flex;
-	align-items: flex-start;
-	gap: 0.75rem;
-	padding: 0.875rem 1rem;
-	background: color-mix(in srgb, var(--nx-surface) 96%, transparent);
-	border: 1px solid color-mix(in srgb, var(--nx-ok) 25%, transparent);
-	border-left: 2px solid var(--nx-ok);
-	box-shadow: 0 8px 32px rgba(0,0,0,0.6), 0 0 0 1px color-mix(in srgb, var(--nx-ok) 5%, transparent);
-	max-width: 320px;
-	width: calc(100vw - 2rem);
-	animation: toast-in 0.25s cubic-bezier(0.34,1.56,0.64,1);
-}
-@keyframes toast-in {
-	from { opacity: 0; transform: translateX(-50%) translateY(12px); }
-	to   { opacity: 1; transform: translateX(-50%) translateY(0); }
-}
-.toast-emoji { font-size: 1.25rem; flex-shrink: 0; margin-top: 1px; line-height: 1; }
-.toast-msg {
-	font-size: 0.75rem;
-	color: var(--nx-text-muted);
-	line-height: 1.5;
-	white-space: pre-line;
-	flex: 1;
-}
-.toast-close {
-	flex-shrink: 0;
-	color: var(--nx-text-muted);
-	font-size: 0.8rem;
-	line-height: 1;
-	transition: color 0.1s;
-	margin-top: 2px;
-}
-.toast-close:hover { color: var(--nx-text-muted); }
-
-/* ── Header ────────────────────────────────────────────────────────────────── */
-.garden-header {
-	position: sticky;
-	top: 0;
-	z-index: 20;
-	background: color-mix(in srgb, var(--nx-surface) 88%, transparent);
-	backdrop-filter: blur(16px);
-	border-bottom: 1px solid color-mix(in srgb, var(--nx-text) 6%, transparent);
-}
-.garden-header-inner {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	padding: 1rem 1.5rem 0.875rem;
-	gap: 1rem;
-}
-.garden-header-left {
-	display: flex;
-	align-items: center;
-	gap: 0.75rem;
-	min-width: 0;
-}
-.garden-header-icon {
-	font-size: 1.375rem;
-	line-height: 1;
-	flex-shrink: 0;
-}
-.garden-title {
-	font-size: 1rem;
-	font-weight: 800;
-	color: var(--nx-text);
-	letter-spacing: -0.2px;
-}
-.garden-sub {
-	font-size: 0.65rem;
-	color: var(--nx-text-muted);
-	margin-top: 1px;
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-
-.garden-plant-btn {
-	display: flex;
-	align-items: center;
-	gap: 0.375rem;
-	padding: 0.375rem 0.875rem;
-	font-size: 0.75rem;
-	font-weight: 700;
-	color: var(--nx-text-muted);
-	border: 1px solid color-mix(in srgb, var(--nx-ok) 25%, transparent);
-	background: color-mix(in srgb, var(--nx-ok) 5%, transparent);
-	transition: all 0.15s;
-	flex-shrink: 0;
-}
-.garden-plant-btn:hover,
-.garden-plant-btn--active {
-	color: var(--nx-ok);
-	border-color: color-mix(in srgb, var(--nx-ok) 50%, transparent);
-	background: color-mix(in srgb, var(--nx-ok) 10%, transparent);
-}
-.btn-icon {
-	font-size: 1rem;
-	line-height: 1;
-	font-weight: 300;
-}
-
-/* ── Tabs ───────────────────────────────────────────────────────────────────── */
-.garden-tabs {
-	display: flex;
-	gap: 0;
-	padding: 0 1.5rem;
-	border-top: 1px solid color-mix(in srgb, var(--nx-text) 4%, transparent);
-	overflow-x: auto;
-	scrollbar-width: none;
-}
-.garden-tabs::-webkit-scrollbar { display: none; }
-
-.garden-tab {
-	display: flex;
-	align-items: center;
-	gap: 0.375rem;
-	padding: 0.625rem 0.875rem;
-	font-size: 0.7rem;
-	font-weight: 600;
-	color: var(--nx-text-muted);
-	border-bottom: 2px solid transparent;
-	white-space: nowrap;
-	transition: all 0.15s;
-}
-.garden-tab:hover { color: var(--nx-text-muted); }
-.garden-tab--active {
-	color: var(--nx-ok);
-	border-bottom-color: var(--nx-ok);
-}
-.tab-icon {
-	font-size: 0.65rem;
-	opacity: 0.6;
-}
-.garden-tab--active .tab-icon { opacity: 1; }
-
-/* ── Form ───────────────────────────────────────────────────────────────────── */
-.garden-form-wrap {
-	padding: 0 1.5rem;
-	border-bottom: 1px solid color-mix(in srgb, var(--nx-text) 6%, transparent);
-}
-.garden-form-card {
-	padding: 1.25rem 0;
-}
-.form-card-header {
-	display: flex;
-	align-items: center;
-	gap: 0.625rem;
-	margin-bottom: 1rem;
-}
-.form-card-dot {
-	width: 6px;
-	height: 6px;
-	border-radius: 50%;
-	background: var(--nx-ok);
-	box-shadow: 0 0 6px color-mix(in srgb, var(--nx-ok) 50%, transparent);
-	flex-shrink: 0;
-}
-.form-card-title {
-	font-size: 0.8rem;
-	font-weight: 700;
-	color: var(--nx-text-muted);
-	flex: 1;
-	letter-spacing: -0.1px;
-}
-.form-card-close {
-	color: var(--nx-text-muted);
-	font-size: 0.8rem;
-	transition: color 0.1s;
-}
-.form-card-close:hover { color: var(--nx-text-muted); }
-
-.form-error {
-	font-size: 0.75rem;
-	color: var(--nx-bad);
-	background: color-mix(in srgb, var(--nx-bad) 8%, transparent);
-	border: 1px solid color-mix(in srgb, var(--nx-bad) 20%, transparent);
-	padding: 0.5rem 0.75rem;
-	margin-bottom: 0.875rem;
-}
-
-.form-grid {
-	display: grid;
-	grid-template-columns: 1fr 1fr;
-	gap: 0.75rem;
-}
-.form-field { display: flex; flex-direction: column; gap: 0.375rem; }
-.form-field--full { grid-column: 1 / -1; }
-.form-label {
-	font-size: 0.65rem;
-	font-weight: 600;
-	color: var(--nx-text-muted);
-	text-transform: uppercase;
-	letter-spacing: 0.05em;
-}
-.form-required { color: var(--nx-ok); }
-.form-input {
-	width: 100%;
-	padding: 0.5rem 0.75rem;
-	background: color-mix(in srgb, var(--nx-text) 3%, transparent);
-	border: 1px solid color-mix(in srgb, var(--nx-text) 8%, transparent);
-	color: var(--nx-text);
-	font-size: 0.8rem;
-	outline: none;
-	transition: border-color 0.15s, background 0.15s;
-	font-family: inherit;
-}
-.form-input::placeholder { color: var(--nx-text-muted); }
-.form-input:focus {
-	border-color: color-mix(in srgb, var(--nx-ok) 40%, transparent);
-	background: color-mix(in srgb, var(--nx-ok) 3%, transparent);
-}
-.form-textarea { resize: none; line-height: 1.5; }
-.form-select { cursor: pointer; }
-.form-select option { background: var(--nx-surface); color: var(--nx-text); }
-
-.form-actions {
-	display: flex;
-	align-items: center;
-	gap: 0.625rem;
-}
-.form-submit {
-	padding: 0.5rem 1rem;
-	font-size: 0.75rem;
-	font-weight: 700;
-	color: var(--nx-ok);
-	border: 1px solid color-mix(in srgb, var(--nx-ok) 40%, transparent);
-	background: color-mix(in srgb, var(--nx-ok) 8%, transparent);
-	transition: all 0.15s;
-}
-.form-submit:hover {
-	background: color-mix(in srgb, var(--nx-ok) 15%, transparent);
-	border-color: color-mix(in srgb, var(--nx-ok) 60%, transparent);
-}
-.form-cancel {
-	padding: 0.5rem 0.875rem;
-	font-size: 0.75rem;
-	color: var(--nx-text-muted);
-	border: 1px solid color-mix(in srgb, var(--nx-text) 7%, transparent);
-	background: transparent;
-	transition: all 0.15s;
-}
-.form-cancel:hover {
-	color: var(--nx-text-muted);
-	border-color: color-mix(in srgb, var(--nx-text) 12%, transparent);
-}
-
-/* ── Body / Seeds list ──────────────────────────────────────────────────────── */
-.garden-body {
-	padding: 0;
-}
-
-/* ── Empty ─────────────────────────────────────────────────────────────────── */
-.garden-empty {
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	justify-content: center;
-	padding: 5rem 1.5rem;
-	gap: 0.375rem;
-}
-.empty-icon { font-size: 2.5rem; line-height: 1; }
-.empty-title {
-	font-size: 0.9rem;
-	font-weight: 700;
-	color: var(--nx-text-muted);
-	margin-top: 0.375rem;
-}
-.empty-sub { font-size: 0.75rem; color: var(--nx-text-muted); }
-
-/* ── Seed row ───────────────────────────────────────────────────────────────── */
-.seeds-list { display: flex; flex-direction: column; }
-
-.seed-row {
-	display: flex;
-	align-items: flex-start;
-	gap: 0.875rem;
-	padding: 1rem 1.5rem;
-	border-bottom: 1px solid color-mix(in srgb, var(--nx-text) 4%, transparent);
-	background: transparent;
-	transition: background 0.12s;
-}
-.seed-row:hover {
-	background: color-mix(in srgb, var(--nx-text) 1.5%, transparent);
-}
-.seed-row--watered {
-	border-left: 2px solid color-mix(in srgb, var(--nx-ok) 30%, transparent);
-	padding-left: calc(1.5rem - 2px);
-}
-
-/* Stage icon column */
-.seed-stage-col {
-	flex-shrink: 0;
-	width: 28px;
-	height: 28px;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	font-size: 1.125rem;
-	line-height: 1;
-	margin-top: 1px;
-}
-
-/* Body */
-.seed-body {
-	flex: 1;
-	min-width: 0;
-}
-
-.seed-top {
-	display: flex;
-	align-items: flex-start;
-	justify-content: space-between;
-	gap: 0.75rem;
-	margin-bottom: 0.25rem;
-}
-
-.seed-title {
-	font-size: 0.85rem;
-	font-weight: 700;
-	color: var(--nx-text);
-	letter-spacing: -0.1px;
-	line-height: 1.3;
-	flex: 1;
-	min-width: 0;
-}
-
-.seed-badges {
-	display: flex;
-	align-items: center;
-	gap: 0.375rem;
-	flex-shrink: 0;
-}
-
-.seed-badge {
-	display: flex;
-	align-items: center;
-	gap: 0.25rem;
-	font-size: 0.6rem;
-	font-weight: 700;
-	text-transform: uppercase;
-	letter-spacing: 0.06em;
-	padding: 0.1rem 0.45rem;
-	border: 1px solid;
-	color: var(--nx-text-muted);
-	border-color: color-mix(in srgb, var(--nx-text) 10%, transparent);
-}
-.seed-badge--done {
-	color: var(--nx-accent-2-soft);
-	border-color: color-mix(in srgb, var(--nx-header-accent) 30%, transparent);
-}
-
-.badge-dot {
-	width: 4px;
-	height: 4px;
-	border-radius: 50%;
-	flex-shrink: 0;
-}
-
-.seed-desc {
-	font-size: 0.75rem;
-	color: var(--nx-text-muted);
-	line-height: 1.5;
-	margin-bottom: 0.5rem;
-	overflow: hidden;
-	display: -webkit-box;
-	-webkit-line-clamp: 2;
-	line-clamp: 2;
-	-webkit-box-orient: vertical;
-}
-
-/* Growth bar */
-.seed-bar-wrap {
-	display: flex;
-	align-items: center;
-	gap: 0.5rem;
-	margin-top: 0.5rem;
-}
-.seed-bar-track {
-	flex: 1;
-	height: 2px;
-	background: color-mix(in srgb, var(--nx-text) 6%, transparent);
-	overflow: hidden;
-}
-.seed-bar-fill {
-	height: 100%;
-	background: var(--dot, var(--nx-ok));
-	transition: width 0.6s cubic-bezier(0.4,0,0.2,1);
-	box-shadow: 0 0 4px var(--dot, var(--nx-ok));
-}
-.seed-bar-pct {
-	font-size: 0.6rem;
-	font-weight: 700;
-	color: var(--nx-text-muted);
-	font-variant-numeric: tabular-nums;
-	flex-shrink: 0;
-	min-width: 2.2rem;
-	text-align: right;
-}
-
-/* Actions column */
-.seed-actions {
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	gap: 0.375rem;
-	flex-shrink: 0;
-	padding-top: 2px;
-}
-
-.seed-count {
-	display: flex;
-	align-items: center;
-	gap: 0.2rem;
-	font-size: 0.65rem;
-	font-weight: 700;
-	color: var(--nx-text-muted);
-	font-variant-numeric: tabular-nums;
-}
-.seed-count-icon {
-	width: 10px;
-	height: 10px;
-	color: var(--nx-text-muted);
-}
-
-/* Water button */
-.water-btn {
-	width: 30px;
-	height: 30px;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	border: 1px solid color-mix(in srgb, var(--nx-text) 8%, transparent);
-	background: color-mix(in srgb, var(--nx-text) 3%, transparent);
-	color: var(--nx-text-muted);
-	transition: all 0.15s;
-}
-.water-btn:hover:not(:disabled) {
-	border-color: color-mix(in srgb, var(--nx-ok) 45%, transparent);
-	background: color-mix(in srgb, var(--nx-ok) 8%, transparent);
-	color: var(--nx-ok);
-}
-.water-btn--done {
-	border-color: color-mix(in srgb, var(--nx-ok) 30%, transparent);
-	background: color-mix(in srgb, var(--nx-ok) 6%, transparent);
-	color: var(--nx-ok);
-	cursor: default;
-}
-.water-btn--loading {
-	opacity: 0.5;
-	cursor: wait;
-}
-.water-btn:disabled { cursor: default; }
-
-.water-icon {
-	width: 13px;
-	height: 13px;
-}
-
-.water-spinner {
-	width: 10px;
-	height: 10px;
-	border: 1.5px solid color-mix(in srgb, var(--nx-ok) 20%, transparent);
-	border-top-color: var(--nx-ok);
-	border-radius: 50%;
-	animation: spin 0.7s linear infinite;
-}
-@keyframes spin {
-	to { transform: rotate(360deg); }
-}
-
-/* ── Pagination ─────────────────────────────────────────────────────────────── */
-.garden-pagination {
-	display: flex;
-	justify-content: center;
-	padding: 2rem 1.5rem;
-	border-top: 1px solid color-mix(in srgb, var(--nx-text) 4%, transparent);
-}
-.pagination-btn {
-	display: flex;
-	align-items: center;
-	gap: 0.375rem;
-	font-size: 0.75rem;
-	font-weight: 600;
-	color: var(--nx-text-muted);
-	padding: 0.5rem 1.25rem;
-	border: 1px solid color-mix(in srgb, var(--nx-text) 7%, transparent);
-	background: transparent;
-	transition: all 0.15s;
-}
-.pagination-btn:hover {
-	color: var(--nx-text-muted);
-	border-color: color-mix(in srgb, var(--nx-text) 14%, transparent);
-	background: color-mix(in srgb, var(--nx-text) 3%, transparent);
-}
-.pag-icon {
-	width: 12px;
-	height: 12px;
-}
-
-/* ── Responsive ─────────────────────────────────────────────────────────────── */
-@media (max-width: 640px) {
-	.garden-header-inner { padding: 0.875rem 1rem 0.75rem; }
-	.garden-tabs { padding: 0 1rem; }
-	.garden-form-wrap { padding: 0 1rem; }
-	.seed-row { padding: 0.875rem 1rem; gap: 0.625rem; }
-	.seed-row--watered { padding-left: calc(1rem - 2px); }
-	.garden-sub { display: none; }
-}
+	.estufa { flex: 1 0 auto; max-width: 64rem; width: 100%; margin: 0 auto; padding: 1.25rem 1rem 3rem; display: flex; flex-direction: column; gap: 1rem; color: var(--nx-text); }
+	.head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.75rem; align-items: flex-end; }
+	h1 { font-size: 1.4rem; font-weight: 800; }
+	h2 { font-size: 0.95rem; font-weight: 700; margin-bottom: 0.6rem; }
+	.sub, .muted { color: var(--nx-text-muted); }
+	.small { font-size: 0.75rem; }
+	.center { text-align: center; padding: 2rem 0; }
+	.grow { flex: 1; min-width: 0; }
+	.tabs { display: flex; gap: 0.25rem; flex-wrap: wrap; }
+	.tabs button { padding: 0.35rem 0.8rem; border-radius: 999px; font-size: 0.8rem; color: var(--nx-text-muted); border: 1px solid color-mix(in srgb, var(--nx-text) 12%, transparent); }
+	.tabs button.on { color: var(--nx-text); border-color: var(--nx-ok); background: color-mix(in srgb, var(--nx-ok) 12%, transparent); }
+	.alert { padding: 0.6rem 0.8rem; border-radius: 0.5rem; font-size: 0.85rem; }
+	.alert.bad { background: color-mix(in srgb, var(--nx-bad) 14%, transparent); }
+	.alert.good { background: color-mix(in srgb, var(--nx-ok) 14%, transparent); }
+	.card { background: color-mix(in srgb, var(--nx-text) 4%, transparent); border: 1px solid color-mix(in srgb, var(--nx-text) 8%, transparent); border-radius: 0.75rem; padding: 1rem; }
+	.seeds { display: grid; gap: 0.5rem; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); }
+	.seed { display: flex; gap: 0.6rem; align-items: center; padding: 0.5rem; border-radius: 0.5rem; background: color-mix(in srgb, var(--nx-text) 4%, transparent); }
+	.seed-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+	.seed-icon { font-size: 1.5rem; line-height: 1; }
+	.btn { padding: 0.35rem 0.75rem; border-radius: 0.5rem; font-size: 0.8rem; font-weight: 600; border: 1px solid color-mix(in srgb, var(--nx-text) 15%, transparent); white-space: nowrap; }
+	.btn:hover:not(:disabled) { border-color: var(--nx-ok); }
+	.btn:disabled { opacity: 0.45; cursor: default; }
+	.btn.primary { background: color-mix(in srgb, var(--nx-ok) 22%, transparent); border-color: var(--nx-ok); }
+	.beds { display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); }
+	.bed { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.9rem; border-radius: 0.75rem; background: linear-gradient(to bottom, transparent 60%, color-mix(in srgb, #7c4a1e 22%, transparent)); border: 1px solid color-mix(in srgb, var(--nx-text) 8%, transparent); }
+	.bed.ready { border-color: var(--nx-ok); box-shadow: 0 0 0 1px color-mix(in srgb, var(--nx-ok) 30%, transparent); }
+	.bed-top { display: flex; gap: 0.6rem; align-items: center; }
+	.bed-icon { font-size: 2.2rem; line-height: 1; }
+	.meter { display: grid; grid-template-columns: 6.5rem 1fr; align-items: center; gap: 0.5rem; font-size: 0.75rem; }
+	.track { height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--nx-text) 10%, transparent); overflow: hidden; }
+	.fill { height: 100%; transition: width 0.4s; }
+	.fill.water { background: #38bdf8; }
+	.fill.time { background: #f59e0b; }
+	.bed-actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-top: auto; }
+	.inv { display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.75rem; }
+	.inv li { display: flex; align-items: center; gap: 0.6rem; padding: 0.5rem; border-radius: 0.5rem; background: color-mix(in srgb, var(--nx-text) 4%, transparent); }
+	table { width: 100%; font-size: 0.8rem; border-collapse: collapse; }
+	th, td { text-align: left; padding: 0.4rem 0.5rem; border-bottom: 1px solid color-mix(in srgb, var(--nx-text) 8%, transparent); }
+	th { color: var(--nx-text-muted); font-weight: 600; }
+	.modal-bg { position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, 0.6); display: grid; place-items: center; padding: 1rem; }
+	.modal { background: var(--nx-surface); border-radius: 0.75rem; padding: 1.25rem; width: min(24rem, 100%); display: flex; flex-direction: column; gap: 0.75rem; }
+	.modal label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.8rem; color: var(--nx-text-muted); }
+	.modal input, .modal select { padding: 0.4rem 0.6rem; border-radius: 0.5rem; background: color-mix(in srgb, var(--nx-text) 6%, transparent); color: var(--nx-text); border: 1px solid color-mix(in srgb, var(--nx-text) 15%, transparent); }
+	.modal-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+	@media (max-width: 640px) { table { font-size: 0.72rem; } th:nth-child(5), td:nth-child(5) { display: none; } }
 </style>

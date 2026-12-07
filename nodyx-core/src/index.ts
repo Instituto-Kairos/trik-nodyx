@@ -22,7 +22,7 @@ import notificationRoutes  from './routes/notifications'
 import chatRoutes          from './routes/chat'
 import directoryRoutes    from './routes/directory'
 import assetRoutes        from './routes/assets'
-import gardenRoutes       from './routes/garden'
+import { estufaAdminPlugin, estufaPlayerPlugin } from './routes/estufa'
 import whisperRoutes      from './routes/whispers'
 import pollRoutes         from './routes/polls'
 import dmRoutes           from './routes/dm'
@@ -255,7 +255,8 @@ server.register(notificationRoutes,  { prefix: '/api/v1/notifications' })
 server.register(chatRoutes,          { prefix: '/api/v1/chat' })
 server.register(directoryRoutes,     { prefix: '/api' })
 server.register(assetRoutes,         { prefix: '/api/v1/assets' })
-server.register(gardenRoutes,        { prefix: '/api/v1/garden' })
+server.register(estufaPlayerPlugin,  { prefix: '/api/v1/trik/estufa' })
+server.register(estufaAdminPlugin,   { prefix: '/api/v1/admin/trik/estufa' })
 server.register(whisperRoutes,       { prefix: '/api/v1/whispers' })
 server.register(pollRoutes,          { prefix: '/api/v1/polls' })
 server.register(dmRoutes,            { prefix: '/api/v1/dm' })
