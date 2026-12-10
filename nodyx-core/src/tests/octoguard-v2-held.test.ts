@@ -147,6 +147,17 @@ describe('la mise de côté et les décisions', () => {
     expect(calls.some(c => c.sql.includes('channel_messages'))).toBe(false)
     expect(addMessageMock).not.toHaveBeenCalled()
   })
+  it('D-E5b : le journal de la retenue nomme les autres règles qui correspondaient aussi', async () => {
+    const heldLog = async (rule: Parameters<typeof holdContent>[0]['rule']) => {
+      calls.length = 0
+      await holdContent({ kind: 'chat', authorId: AUTHOR, channelId: CHAN, payload: { content: 'x' }, rule })
+      await flush()
+      const c = calls.find(c => c.sql.includes('INSERT INTO admin_audit_log') && c.params[1] === 'octoguard.message_held')
+      return JSON.parse(String(c?.params[5] ?? '{}'))
+    }
+    expect((await heldLog({ rule_id: 'r1', rule_name: 'Mots interdits', excerpt: 'x', also_matched: ['Majuscules'] })).also_matched).toEqual(['Majuscules'])
+    expect('also_matched' in (await heldLog({ rule_id: 'r1', rule_name: 'Mots interdits', excerpt: 'x' }))).toBe(false)
+  })
   it('ce que voit l’auteur ne contient jamais le nom de la règle (D20)', () => {
     const v = forAuthor(heldRow() as never)
     expect(JSON.stringify(v)).not.toContain('Liens')
@@ -236,6 +247,29 @@ describe('les routes', () => {
       const res = await decide(AUTHOR)
       expect(res.statusCode).toBe(403)
       expect(addMessageMock).not.toHaveBeenCalled()
+    })
+    // Le fil dans le dossier (20/11) : la fenêtre se règle par l'adresse, jamais au-delà de 30
+    it('le fil d’un dossier : un simple membre est refusé, même avec ?before=30', async () => {
+      const res = await app.inject({ method: 'GET', url: `/api/v1/admin/octoguard/held/${HELD}/context?before=30`, headers: { authorization: token(AUTHOR) } })
+      expect(res.statusCode).toBe(403)
+    })
+    it('le fil d’un dossier : une fenêtre absurde n’arrive jamais telle quelle à la base', async () => {
+      const base = vi.mocked(db.query).getMockImplementation()!
+      vi.mocked(db.query).mockImplementation((async (sql: string, params: unknown[] = []) => {
+        if (String(sql).replace(/\s+/g, ' ').trim().startsWith('SELECT id, kind, author_id')) {
+          return { rows: [{ id: HELD, kind: 'chat', author_id: AUTHOR, channel_id: CHAN, thread_id: null, post_id: null, created_at: '2026-11-04T10:00:00Z' }], rowCount: 1 }
+        }
+        return base(sql, params)
+      }) as never)
+      const lim = async (q: string) => {
+        calls.length = 0
+        const res = await app.inject({ method: 'GET', url: `/api/v1/admin/octoguard/held/${HELD}/context?${q}`, headers: { authorization: token(MOD) } })
+        expect(res.statusCode).toBe(200)
+        return [calls.find(c => c.sql.includes('created_at < $2'))?.params[3], calls.find(c => c.sql.includes('created_at > $2'))?.params[3]]
+      }
+      expect(await lim('before=abc&after=-5')).toEqual([6, 4])     // illisible : la fenêtre par défaut (5 / 3)
+      expect(await lim('before=999&after=9999')).toEqual([31, 4])  // 30 au plus ; 4 chiffres : refusé, défaut
+      expect(await lim('before=0&after=0')).toEqual([1, 1])        // zéro de chaque côté : permis
     })
   })
 })

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { thumb, thumbSrcset } from '$lib/thumb'
 	import { clearAllDrafts } from '$lib/editorDrafts';
 	import { editMode } from '$lib/editMode';
 	import { editZone } from '$lib/actions/editZone';
@@ -8,6 +9,7 @@
 	import { scale } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
 	import ChannelIcon from '$lib/components/ChannelIcon.svelte';
+	import { charterReadable } from '$lib/charter/readable';
 
 	const tFn = $derived($t);
 	const isActive = (href: string) =>
@@ -64,6 +66,12 @@
 	} = $props();
 
 	let dropdownOpen = $state(false);
+	// « Nouveau » sur l'entrée « La charte » jusqu'à la première visite de la page (rempli par /charter)
+	let charterSeen = $state(true);
+	$effect(() => {
+		if (!dropdownOpen) return;
+		try { charterSeen = localStorage.getItem('nx-charter-seen') === '1'; } catch { charterSeen = true; }
+	});
 
 	// Meme calcul que le composant d'origine, recopie ici plutot que passe en
 	// prop : depend uniquement de `user`, deja disponible, pas la peine de le
@@ -86,7 +94,7 @@
 	}
 </script>
 
-<nav class="nx-app-nav nx-plate sticky top-0 z-50 shrink-0 h-12 flex items-center px-4 gap-3"
+<nav class="nx-app-nav nx-plate nx-plate--glass sticky top-0 z-50 shrink-0 h-12 flex items-center px-4 gap-3"
      data-nx-zone="header"
      use:editZone={{ zone: 'decor', label: tFn('edit.zone_decor') }}
      class:dragging={isDraggingLeftPanel}>
@@ -283,7 +291,7 @@
 				        aria-haspopup="true" aria-expanded={dropdownOpen}>
 					<div class="relative shrink-0">
 						{#if user.avatar}
-							<img src={user.avatar} alt={tFn('common.avatar_alt')} class="w-6 h-6 rounded-md object-cover" style="outline: 1px solid var(--nx-border)" />
+							<img src={thumb(user.avatar, 24)} srcset={thumbSrcset(user.avatar, 24)} alt={tFn('common.avatar_alt')} class="w-6 h-6 rounded-md object-cover" style="outline: 1px solid var(--nx-border)" />
 						{:else}
 							<div class="w-6 h-6 rounded-md flex items-center justify-center text-xs font-bold select-none" style="background: var(--nx-header-accent); color: var(--nx-on-accent)">{user.username.charAt(0).toUpperCase()}</div>
 						{/if}
@@ -300,7 +308,7 @@
 							<div class="px-4 pt-4 pb-3 nx-dropdown-head">
 								<div class="flex items-center gap-3">
 									{#if user.avatar}
-										<img src={user.avatar} alt={tFn('common.avatar_alt')} class="w-12 h-12 rounded-full object-cover shrink-0" style="border: 2px solid var(--nx-border)" />
+										<img src={thumb(user.avatar, 48)} srcset={thumbSrcset(user.avatar, 48)} alt={tFn('common.avatar_alt')} class="w-12 h-12 rounded-full object-cover shrink-0" style="border: 2px solid var(--nx-border)" />
 									{:else}
 										<div class="w-12 h-12 rounded-full flex items-center justify-center text-xl font-bold shrink-0 select-none" style="background: var(--nx-header-accent); color: var(--nx-on-accent); border: 2px solid var(--nx-border)">{user.username.charAt(0).toUpperCase()}</div>
 									{/if}
@@ -351,6 +359,9 @@
 							<div class="py-1.5">
 								<a href="/settings" onclick={() => dropdownOpen = false} class="nx-dropdown-item flex items-center gap-3 px-4 py-2 text-sm transition-colors"><span class="text-base">⚙️</span><span>{tFn('nav.settings')}</span></a>
 								<a href="/settings/sanctions" onclick={() => dropdownOpen = false} class="nx-dropdown-item flex items-center gap-3 px-4 py-2 text-sm transition-colors"><span class="text-base">⚖️</span><span>{tFn('nav.my_sanctions')}</span></a>
+								{#if $charterReadable.members || $charterReadable.team}
+									<a href="/charter" onclick={() => dropdownOpen = false} class="nx-dropdown-item flex items-center gap-3 px-4 py-2 text-sm transition-colors"><span class="text-base">📜</span><span class="flex-1">{tFn('charter.menu')}</span>{#if !charterSeen}<span class="nx-charter-new">{tFn('charter.menu_new')}</span>{/if}</a>
+								{/if}
 								<a href="https://nodyx.dev" target="_blank" rel="noopener" onclick={() => dropdownOpen = false} class="nx-dropdown-item flex items-center gap-3 px-4 py-2 text-sm transition-colors"><span class="text-base">📖</span><span>{tFn('nav.documentation')}</span></a>
 							</div>
 							<div class="mx-3" style="border-top: 1px solid var(--nx-border)"></div>
@@ -552,4 +563,6 @@
 		outline: none;
 		box-shadow: 0 0 0 2px color-mix(in srgb, var(--nx-header-accent) 45%, transparent);
 	}
+	.nx-charter-new { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 700; color: var(--nx-header-accent); }
+	.nx-charter-new::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 </style>

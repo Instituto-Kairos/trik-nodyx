@@ -1,9 +1,11 @@
+import { charterGate, teamCharterBlocks } from '../services/charter'
 import { registerVoiceHandlers, sendVoiceSnapshot } from './voice'
 import { registerVoiceSfuHandlers } from './voiceSfu'
 import { registerWhisperHandlers } from './whisper'
 import { registerCanvasHandlers }  from './canvas'
 import { registerActivityHandlers } from './activity'
 import { checkRateLimit } from './rateLimiter'
+import { protectSocket, reportSocketError } from './protect'
 import { Server, Socket } from 'socket.io'
 import jwt from 'jsonwebtoken'
 import sanitizeHtml from 'sanitize-html'
@@ -108,9 +110,16 @@ async function authenticateSocket(socket: Socket, next: (err?: Error) => void) {
 // ── Handler registration ──────────────────────────────────────────────────────
 
 export function registerSocketIO(server: Server): void {
-  server.use(authenticateSocket)
+  // Une panne de Redis ici refuse la connexion proprement
+  server.use((socket, next) => {
+    authenticateSocket(socket, next).catch((err) => {
+      reportSocketError('authenticate', err)
+      next(new Error('Unavailable'))
+    })
+  })
 
   server.on('connection', (socket: Socket) => {
+    protectSocket(socket) // avant tout socket.on
     const { userId, username } = socket.data
 
     // Join personal room for push notifications (sync — needed immediately)
@@ -428,6 +437,11 @@ export function registerSocketIO(server: Server): void {
         // Bouclier anti-raid (lot 6) : AVANT OctoGuard, et même OctoGuard éteint
         // (D21c). Compte tout neuf : lecture seule. Tout le monde sauf l'équipe :
         // un message toutes les 10 s, et un lien attend d'être relu (à l'appelant).
+        // La charte des membres (lot 7) : qui ne l'a pas signée n'écrit pas
+        if (!(await charterGate(userId)).allow) {
+          socket.emit('chat:blocked', { reason: 'charter_unsigned', octoguard: { i18n_key: 'charter.unsigned' } })
+          return null
+        }
         const gate = await shieldGate(userId, 'chat', { isNew: true })
         if (!gate.allow) {
           socket.emit('chat:blocked', {
@@ -786,6 +800,10 @@ export function registerSocketIO(server: Server): void {
         // Bouclier anti-raid : compte tout neuf en lecture seule ; ajouter un lien
         // pendant le bouclier est refusé comme une modification à relire
         {
+          if (!(await charterGate(userId)).allow) {
+            socket.emit('chat:blocked', { reason: 'charter_unsigned', octoguard: { i18n_key: 'charter.unsigned' } })
+            return
+          }
           const gate = await shieldGate(userId, 'chat', { isNew: false })
           if (!gate.allow) {
             socket.emit('chat:blocked', { reason: 'shield_new_account', octoguard: { i18n_key: gate.i18n_key, expires_at: gate.until } })
@@ -861,6 +879,8 @@ export function registerSocketIO(server: Server): void {
               || outranks(actor, (await getAccess(msgRows[0].community_id, msgRows[0].author_id)).role)
           }
         }
+        // Supprimer le message d'un autre est un outil de l'équipe (lot 7e)
+        if (byModerator && await teamCharterBlocks(userId)) { socket.emit('charter:team_required'); return }
         const { ok, channelId } = await ChannelModel.deleteMessage(messageId, userId, byModerator)
         if (!ok || !channelId) return
 
@@ -898,6 +918,7 @@ export function registerSocketIO(server: Server): void {
           console.warn(`[chat:pin] Denied for userId=${userId}`)
           return
         }
+        if (await teamCharterBlocks(userId)) { socket.emit('charter:team_required'); return }
 
         // Le message épinglé doit appartenir à CE canal : sans ce contrôle, un
         // admin pouvait épingler dans un canal le contenu d'un message venu
@@ -961,8 +982,27 @@ export function registerSocketIO(server: Server): void {
         )
         if (!part) return
 
+        // Lot B : dans une conversation à deux, si l'autre a fermé son compte, on ne lui écrit
+        // plus. La conversation reste lisible (D2).
+        const { rows: [gone] } = await db.query(
+          `SELECT 1 FROM dm_conversations c
+             JOIN dm_participants p ON p.conversation_id = c.id AND p.user_id <> $2
+             JOIN users u ON u.id = p.user_id
+            WHERE c.id = $1 AND c.is_group = false AND u.deletion_requested_at IS NOT NULL
+            LIMIT 1`,
+          [data.conversationId, userId]
+        )
+        if (gone) {
+          socket.emit('chat:blocked', { reason: 'participant_gone' })
+          return
+        }
+
         // Bouclier anti-raid (D21b) : un compte tout neuf n'envoie pas de message
         // privé pendant le bouclier (un raid passe souvent par des MP en masse)
+        if (!(await charterGate(userId)).allow) {
+          socket.emit('chat:blocked', { reason: 'charter_unsigned', octoguard: { i18n_key: 'charter.unsigned' } })
+          return
+        }
         const dmGate = await shieldGate(userId, 'dm', { isNew: true })
         if (!dmGate.allow) {
           socket.emit('chat:blocked', { reason: 'shield_new_account', octoguard: { i18n_key: dmGate.i18n_key, expires_at: dmGate.until } })

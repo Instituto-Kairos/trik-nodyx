@@ -7,9 +7,12 @@
 import { db, redis } from './config/database'
 import { Server } from 'socket.io'
 import { NODYX_VERSION } from './utils/version'
+import { htmlVersTexte } from './utils/texteBrut'
 import * as NotificationModel from './models/notification'
 import { getInstanceCommunityId } from './middleware/adminOnly'
 import { countActiveMembers } from './models/memberCount'
+import { refreshMembersLive } from './services/membersLive'
+import { eraseDueAccounts } from './services/accountClosure'
 
 const PING_INTERVAL_MS         = 5  * 60 * 1000        // 5 minutes
 const ASSET_PUSH_INTERVAL_MS   = 60 * 60 * 1000        // 1 heure
@@ -160,10 +163,8 @@ export async function announceThreadsToDirectory() {
       excerpt: string | null; reply_count: number; tags: string[]
     }>(
       `SELECT t.id, t.slug, t.title, t.category_id, c.slug AS category_slug,
-              LEFT(REGEXP_REPLACE(
-                (SELECT p.content FROM posts p WHERE p.thread_id = t.id ORDER BY p.created_at ASC LIMIT 1),
-                '<[^>]*>', '', 'g'
-              ), 250) AS excerpt,
+              -- Le HTML brut (borné) : htmlVersTexte en fait un texte lisible.
+              LEFT((SELECT p.content FROM posts p WHERE p.thread_id = t.id ORDER BY p.created_at ASC LIMIT 1), 4000) AS excerpt,
               (SELECT COUNT(*)::int FROM posts p WHERE p.thread_id = t.id) AS reply_count,
               ARRAY(
                 SELECT tg.name FROM tags tg
@@ -191,7 +192,7 @@ export async function announceThreadsToDirectory() {
       category_id:   t.category_id,
       category_slug: t.category_slug,
       title:         t.title,
-      excerpt:       t.excerpt ?? '',
+      excerpt:       htmlVersTexte(t.excerpt, 250),
       tags:          t.tags,
       reply_count:   t.reply_count,
       instance_url:  selfUrl,
@@ -220,6 +221,54 @@ export async function announceThreadsToDirectory() {
   }
 }
 
+// ── Inventaire : ce que l'instance partage ENCORE ────────────────────────────
+// L'annuaire retire du réseau tout ce qui n'est plus dans ces listes : un sujet
+// supprimé ou retiré de la mise en avant, un événement supprimé ou passé privé.
+// Mêmes critères que announceThreadsToDirectory / announceEventsToDirectory.
+// En cas de doute (pas de communauté, base en erreur) on n'envoie RIEN :
+// une liste vide retirerait tout.
+
+export async function syncNetworkInventory() {
+  if (process.env.NODYX_GLOBAL_INDEXING !== 'true') return
+  const token        = process.env.DIRECTORY_TOKEN
+  const directoryUrl = (process.env.DIRECTORY_API_URL ?? 'https://nodyx.org').replace(/\/$/, '')
+  if (!token) return
+
+  try {
+    const communityId = await getInstanceCommunityId()
+    if (!communityId) return
+
+    const sujets = await db.query<{ id: string }>(
+      `SELECT t.id FROM threads t
+         JOIN categories c ON c.id = t.category_id
+        WHERE t.is_indexed = true AND t.is_featured = true AND c.community_id = $1`,
+      [communityId]
+    )
+    // Annulés compris : la page Découvrir sait les afficher « Annulé ».
+    const evenements = await db.query<{ id: string }>(`SELECT id FROM events WHERE is_public = true`)
+
+    const res = await fetch(`${directoryUrl}/api/directory/search/inventory`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({
+        token,
+        threads: sujets.rows.map(r => r.id),
+        events:  evenements.rows.map(r => r.id),
+      }),
+      signal:  AbortSignal.timeout(15_000),
+    })
+    if (res.ok) {
+      const json = await res.json().catch(() => null) as { removed?: number } | null
+      const removed = json?.removed ?? 0
+      if (removed) console.log(`[Scheduler] Réseau — ${removed} contenu(s) retiré(s)`)
+    } else {
+      console.warn(`[Scheduler] Network inventory failed: HTTP ${res.status}`)
+    }
+  } catch (err) {
+    console.error('[Scheduler] Network inventory error:', err)
+  }
+}
+
 // ── Announce events (Gossip Protocol) ────────────────────────────────────────
 
 export async function announceEventsToDirectory() {
@@ -235,7 +284,7 @@ export async function announceEventsToDirectory() {
       starts_at: string; ends_at: string | null; tags: string[]; is_cancelled: boolean;
     }>(
       `SELECT id, title,
-              LEFT(REGEXP_REPLACE(description, '<[^>]*>', '', 'g'), 250) AS description,
+              LEFT(description, 4000) AS description,
               location, starts_at, ends_at, tags, is_cancelled
        FROM events
        WHERE is_public = true
@@ -252,7 +301,7 @@ export async function announceEventsToDirectory() {
     const events = rows.map(e => ({
       event_id:      e.id,
       title:         e.title,
-      description:   e.description ?? '',
+      description:   htmlVersTexte(e.description, 250),
       location:      e.location,
       starts_at:     e.starts_at,
       ends_at:       e.ends_at,
@@ -468,6 +517,11 @@ export function startScheduler(io: Server) {
   // Nettoyage des whisper rooms expirées (toutes les 10 min)
   setInterval(() => cleanupWhisperRooms(), WHISPER_CLEANUP_MS)
 
+  // Comptes fermés arrivés au jour 7 : effacement en pierre tombale (CDC compte, B4).
+  // 3 min au démarrage, puis toutes les heures : la date annoncée au membre est tenue à l'heure près.
+  setTimeout(() => { eraseDueAccounts().catch(e => console.error('[comptes] passe en échec', e)) }, 3 * 60 * 1000)
+  setInterval(() => { eraseDueAccounts().catch(e => console.error('[comptes] passe en échec', e)) }, 60 * 60 * 1000)
+
   // Purge des notifications lues de plus de 30 jours (toutes les 24h, 2min au démarrage)
   setTimeout(() => purgeOldNotifications(), 2 * 60 * 1000)
   setInterval(() => purgeOldNotifications(), NOTIF_PURGE_INTERVAL_MS)
@@ -485,7 +539,16 @@ export function startScheduler(io: Server) {
 
     setTimeout(() => announceEventsToDirectory(), 90_000)
     setInterval(() => announceEventsToDirectory(), GLOBAL_INDEX_INTERVAL_MS)
+
+    // Retrait de ce qui n'est plus partagé (2 min au démarrage, puis toutes les heures)
+    setTimeout(() => syncNetworkInventory(), 120_000)
+    setInterval(() => syncNetworkInventory(), 60 * 60 * 1000)
   }
+
+  // Membres en live (D-E4) : un appel groupé à Twitch toutes les 2 minutes (20 s au démarrage)
+  const live = () => refreshMembersLive(io).catch(err => console.error('[Scheduler] Membres en live :', err))
+  setTimeout(live, 20_000)
+  setInterval(live, 2 * 60 * 1000)
 
   // Blocklist distribuée — pull toutes les 30min (45s au démarrage)
   setTimeout(() => pullBlocklist(), 45_000)
@@ -493,7 +556,7 @@ export function startScheduler(io: Server) {
 
   const hasPeers = (process.env.GOSSIP_PEERS ?? '').trim().length > 0
   console.log(
-    '[Scheduler] Démarré — ping 5min, assets 1h, whisper 10min, global search 10min, notif purge 24h, blocklist 30min' +
+    '[Scheduler] Démarré — ping 5min, assets 1h, whisper 10min, global search 10min, notif purge 24h, blocklist 30min, live 2min' +
     (hasPeers ? `, gossip peers: ${process.env.GOSSIP_PEERS}` : '')
   )
 }

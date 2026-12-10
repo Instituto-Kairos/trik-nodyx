@@ -1,5 +1,8 @@
 <script lang="ts">
+	import { sharedJson } from '$lib/homepage/sharedJson'
+	import { thumb, thumbSrcset } from '$lib/thumb'
 	import { useFollowAmbiance } from '../followAmbiance'
+	import { pauseOffscreen } from '$lib/actions/pauseOffscreen'
 	import { onMount, onDestroy } from 'svelte'
 	import { browser } from '$app/env'
 	import { t, locale } from '$lib/i18n'
@@ -71,11 +74,9 @@
 			if (categoryFilter) params.append('category', categoryFilter)
 			if (pinnedOnly)     params.append('pinned_only', 'true')
 
-			const res = await fetch(`/api/v1/instance/threads/showcase?${params.toString()}`)
-			if (res.ok) {
-				const { threads } = await res.json() as { threads: Article[] }
-				articles = threads
-			}
+			// Deux vitrines aux mêmes réglages sur l'accueil : un seul appel (sharedJson)
+			const body = await sharedJson<{ threads: Article[] }>(`/api/v1/instance/threads/showcase?${params.toString()}`)
+			if (body) articles = body.threads
 		} catch { /* silent */ }
 		loading = false
 	}
@@ -170,7 +171,7 @@
 				<a class="as-hero" href={articleUrl(magazineHero)}>
 					<div class="as-hero-cover">
 						{#if magazineHero.cover_url}
-							<img src={magazineHero.cover_url} alt="" loading="lazy" />
+							<img src={thumb(magazineHero.cover_url, 900)} srcset={thumbSrcset(magazineHero.cover_url, 900)} alt="" loading="lazy" decoding="async" />
 						{:else}
 							<!-- --cat: variable morte retirée (jamais lue, le CSS lit var(--accent)
 							     hérité du .as-root ancêtre — même valeur, pas besoin de la reposer ici) -->
@@ -203,7 +204,7 @@
 					{#each magazineRest as a}
 						<a class="as-card as-card--sm" href={articleUrl(a)}>
 							<div class="as-card-cover">
-								{#if a.cover_url}<img src={a.cover_url} alt="" loading="lazy" />{:else}<div class="as-cover-placeholder"></div>{/if}
+								{#if a.cover_url}<img src={thumb(a.cover_url, 448)} srcset={thumbSrcset(a.cover_url, 448)} alt="" loading="lazy" decoding="async" />{:else}<div class="as-cover-placeholder"></div>{/if}
 								{#if showCategory}<span class="as-cat-badge">{a.category_name}</span>{/if}
 							</div>
 							<div class="as-card-body">
@@ -224,7 +225,7 @@
 			{#each articles as a}
 				<a class="as-card" href={articleUrl(a)}>
 					<div class="as-card-cover">
-						{#if a.cover_url}<img src={a.cover_url} alt="" loading="lazy" />{:else}<div class="as-cover-placeholder"></div>{/if}
+						{#if a.cover_url}<img src={thumb(a.cover_url, 448)} srcset={thumbSrcset(a.cover_url, 448)} alt="" loading="lazy" decoding="async" />{:else}<div class="as-cover-placeholder"></div>{/if}
 						{#if showCategory}<span class="as-cat-badge">{a.category_name}</span>{/if}
 					</div>
 					<div class="as-card-body">
@@ -247,7 +248,7 @@
 			{#each articles as a}
 				<a class="as-horiz-item" href={articleUrl(a)}>
 					<div class="as-horiz-cover">
-						{#if a.cover_url}<img src={a.cover_url} alt="" loading="lazy" />{:else}<div class="as-cover-placeholder"></div>{/if}
+						{#if a.cover_url}<img src={thumb(a.cover_url, 192)} srcset={thumbSrcset(a.cover_url, 192)} alt="" loading="lazy" decoding="async" />{:else}<div class="as-cover-placeholder"></div>{/if}
 					</div>
 					<div class="as-horiz-body">
 						{#if showCategory}<span class="as-cat-inline">{a.category_name}</span>{/if}
@@ -276,7 +277,7 @@
 				{#if i === sliderIdx}
 					<a class="as-slide" href={articleUrl(a)}>
 						<div class="as-slide-cover">
-							{#if a.cover_url}<img src={a.cover_url} alt="" />{:else}<div class="as-cover-placeholder"></div>{/if}
+							{#if a.cover_url}<img src={thumb(a.cover_url, 900)} srcset={thumbSrcset(a.cover_url, 900)} alt="" decoding="async" />{:else}<div class="as-cover-placeholder"></div>{/if}
 							<div class="as-hero-gradient"></div>
 						</div>
 						<div class="as-slide-body">
@@ -313,12 +314,12 @@
 
 	{:else if layout === 'ticker'}
 		<!-- ─────────── TICKER : défilement vertical lent ─────────── -->
-		<div class="as-ticker">
+		<div class="as-ticker" use:pauseOffscreen>
 			<div class="as-ticker-track">
 				{#each [...articles, ...articles] as a}
 					<a class="as-ticker-item" href={articleUrl(a)}>
 						{#if a.cover_url}
-							<div class="as-ticker-cover"><img src={a.cover_url} alt="" loading="lazy" /></div>
+							<div class="as-ticker-cover"><img src={thumb(a.cover_url, 56)} srcset={thumbSrcset(a.cover_url, 56)} alt="" loading="lazy" decoding="async" /></div>
 						{/if}
 						<div class="as-ticker-body">
 							{#if showCategory}<span class="as-cat-inline">{a.category_name}</span>{/if}
@@ -418,8 +419,8 @@
 		letter-spacing: .15em;
 		font-family: var(--nfont, 'Space Grotesk', sans-serif);
 		color: #fff;
-		background: rgba(0,0,0,.6);
-		backdrop-filter: blur(8px);
+		/* Fond plein, pas de flou : recalculé à chaque image du zoom au survol */
+		background: rgba(0,0,0,.78);
 		border: 1px solid rgba(255,255,255,.1);
 	}
 	.as-cat-badge--hero { top: auto; bottom: 1rem; left: 1rem; padding: .35rem .75rem; background: var(--accent); border: 0; }
@@ -652,8 +653,7 @@
 		transform: translateY(-50%);
 		width: 40px; height: 40px;
 		display: flex; align-items: center; justify-content: center;
-		background: rgba(0,0,0,.55);
-		backdrop-filter: blur(8px);
+		background: rgba(0,0,0,.7);
 		border: 1px solid rgba(255,255,255,.12);
 		color: #fff; cursor: pointer;
 		transition: background .2s, border-color .2s;

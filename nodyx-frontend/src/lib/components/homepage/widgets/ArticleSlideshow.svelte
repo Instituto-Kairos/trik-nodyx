@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { thumb, thumbSrcset } from '$lib/thumb'
+	import { pauseOffscreen } from '$lib/actions/pauseOffscreen'
 	import { onMount, onDestroy } from 'svelte'
 	import { t, locale } from '$lib/i18n'
 
@@ -64,9 +66,11 @@
 	let slides      = $state<Slide[]>([])
 	let loading     = $state(true)
 	let slideIndex  = $state(0)
-	let progressPct = $state(0)
+	// La barre de progression est une animation CSS ; sa fin fait avancer la diapositive.
+	// `cycle` la relance (nouvel élément) à chaque changement. Minuterie seulement pour
+	// qui demande « moins d'animations » (la barre n'y joue pas).
+	let cycle       = $state(0)
 	let slideTimer: ReturnType<typeof setInterval> | null = null
-	let progressTimer: ReturnType<typeof setInterval> | null = null
 
 	// ── YouTube helpers ──────────────────────────────────────────────────────
 	function extractYoutubeId(url: string): string | null {
@@ -130,7 +134,6 @@
 
 		slides      = all
 		slideIndex  = 0
-		progressPct = 0
 		loading     = false
 		startTimers()
 	}
@@ -138,33 +141,38 @@
 	// ── Slideshow logic ──────────────────────────────────────────────────────
 	function slideTo(i: number) {
 		slideIndex  = ((i % slides.length) + slides.length) % slides.length
-		progressPct = 0
+		cycle++
 	}
 	function slideNext() { slideTo(slideIndex + 1) }
 	function slidePrev() { slideTo(slideIndex - 1) }
 
 	function startTimers() {
 		if (slides.length < 2) return
-		if (slideTimer)    clearInterval(slideTimer)
-		if (progressTimer) clearInterval(progressTimer)
-		progressPct    = 0
-		slideTimer     = setInterval(slideNext, slideMs)
-		progressTimer  = setInterval(() => {
-			progressPct = Math.min(progressPct + 100 / (slideMs / 100), 100)
-		}, 100)
+		if (slideTimer) clearInterval(slideTimer)
+		slideTimer = null
+		cycle++
+		if (matchMedia('(prefers-reduced-motion: reduce)').matches) slideTimer = setInterval(slideNext, slideMs)
 	}
+	// Filet : si la barre ne joue jamais (masquée par un CSS d'instance), on avance quand même.
+	// Quand elle joue, sa fin arrive avant et ce délai est annulé au changement de `cycle`.
+	$effect(() => {
+		cycle
+		if (slides.length < 2 || slideTimer) return
+		const t = setTimeout(slideNext, slideMs * 2)
+		return () => clearTimeout(t)
+	})
 
 	// ── Lifecycle ────────────────────────────────────────────────────────────
 	onMount(fetchSlides)
 	onDestroy(() => {
-		if (slideTimer)    clearInterval(slideTimer)
-		if (progressTimer) clearInterval(progressTimer)
+		if (slideTimer) clearInterval(slideTimer)
 	})
 
 	// ── Time helper ──────────────────────────────────────────────────────────
 	function timeAgo(dateStr: string): string {
 		const min = (new Date(dateStr).getTime() - Date.now()) / 60000 // négatif = passé
-		const rtf = new Intl.RelativeTimeFormat(loc, { numeric: 'auto', style: 'narrow' })
+		// Style court : « narrow » écrit « -9 h » en français, au lieu de « il y a 9 h »
+		const rtf = new Intl.RelativeTimeFormat(loc, { numeric: 'auto', style: 'short' })
 		if (Math.abs(min) < 60) return rtf.format(Math.round(min), 'minute')
 		const h = min / 60
 		if (Math.abs(h) < 24)   return rtf.format(Math.round(h), 'hour')
@@ -172,7 +180,7 @@
 	}
 </script>
 
-<div class="as-root" style="height: {height}">
+<div class="as-root" style="height: {height}" use:pauseOffscreen>
 	{#if loading}
 		<div class="as-loading">
 			<span class="as-spinner"></span>
@@ -187,7 +195,7 @@
 		<!-- Background image -->
 		{#key slideIndex}
 			{#if slide.imageUrl}
-				<img src={slide.imageUrl} alt="" class="as-bg sfade" />
+				<img src={thumb(slide.imageUrl, 960)} srcset={thumbSrcset(slide.imageUrl, 960)} alt="" class="as-bg sfade" decoding="async" />
 			{:else}
 				<div class="as-bg-fallback sfade"></div>
 			{/if}
@@ -242,7 +250,7 @@
 					<div class="as-author">
 						<div class="as-avatar">
 							{#if slide.authorAvatar}
-								<img src={slide.authorAvatar} alt="" />
+								<img src={thumb(slide.authorAvatar, 32)} srcset={thumbSrcset(slide.authorAvatar, 32)} alt="" decoding="async" />
 							{:else}
 								<span>{slide.authorUsername.charAt(0).toUpperCase()}</span>
 							{/if}
@@ -282,7 +290,9 @@
 								aria-label={tFn('home.slide_aria', { n: i+1 })}
 							>
 								{#if i === slideIndex}
-									<span class="as-progress" style="width:{progressPct}%"></span>
+									{#key cycle}
+										<span class="as-progress" style="animation-duration:{slideMs}ms" onanimationend={slideNext}></span>
+									{/key}
 								{/if}
 							</button>
 						{/each}
@@ -562,10 +572,16 @@
 		position: absolute;
 		top: -1px;
 		left: 0;
+		width: 100%;
 		height: 4px;
 		background: linear-gradient(to right, var(--np), var(--na));
-		transition: none;
+		transform-origin: left;
+		/* 60 crans (10 par seconde), pas une animation continue : sans carte graphique,
+		   le continu recompose la page 60 fois par seconde (mesuré : 2 fois le coût de
+		   l'ancienne minuterie, et 4 fois celui des crans). */
+		animation: as-progress 6s steps(60, end) both;
 	}
+	@keyframes as-progress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 	.as-arrows {
 		margin-left: auto;
 		display: flex;

@@ -8,16 +8,20 @@
 	import { replyCount } from '$lib/forumCounts';
 	import WidgetZone from '$lib/components/homepage/WidgetZone.svelte';
 	import GridRenderer from '$lib/components/homepage/GridRenderer.svelte';
-	import { ambiancePalette } from '$lib/shellTheme';
+	import { ambiancePalette, type ShellTheme } from '$lib/shellTheme';
 	import { shellPreview } from '$lib/shellPreview';
 	import type { PublicExtension } from '$lib/components/homepage/extensionCatalog';
 	import type { HomepagePosition, GridLayout, GridTheme } from '$lib/types/homepage';
 	import { GRID_GOOGLE_FONTS_URL } from '$lib/types/homepage';
+	import { onlineMembersStore, presenceReadyStore } from '$lib/socket';
+	import { liveOnlineCount, withOnlineCount } from '$lib/presence';
 	const tFn = $derived($t)
 
 	let { data }: { data: PageData } = $props();
 
-	const instance     = $derived(data.instance);
+	// « En ligne » suit la liste en direct dès qu'elle arrive (lib/presence.ts)
+	const liveOnline   = $derived(liveOnlineCount($presenceReadyStore, $onlineMembersStore));
+	const instance     = $derived(withOnlineCount(data.instance, liveOnline));
 	const threads      = $derived(data.threads);
 	const articles     = $derived(data.articles);
 	const publicEvents = $derived((data as any).publicEvents as any[] ?? []);
@@ -28,6 +32,7 @@
 	const extensions = $derived(((data as { extensions?: PublicExtension[] }).extensions ?? []) satisfies PublicExtension[])
 	const gridLayout       = $derived((data as any).gridLayout as GridLayout | null ?? null);
 	const gridTheme        = $derived((data as any).gridTheme as Partial<GridTheme> ?? {});
+	const designGrid       = $derived(!!gridLayout && !!gridTheme.follow_ambiance && (($shellPreview ?? (data as any).shellTheme) as ShellTheme | null)?.version === 2);
 	const hasGrid          = $derived(gridLayout !== null && (gridLayout as GridLayout)?.rows?.length > 0);
 
 	// Helper: get widgets for a position from homepage builder data
@@ -54,31 +59,26 @@
 	// ── Slideshow ──────────────────────────────────────────────────────────
 	const slideArticles = $derived(articles.length > 0 ? articles : []);
 	let slideIndex  = $state(0);
-	let progressPct = $state(0);
+	let cycle       = $state(0); // relance la barre de progression (animation CSS)
 	let slideTimer: ReturnType<typeof setInterval> | null = null;
-	let progressTimer: ReturnType<typeof setInterval> | null = null;
 	const SLIDE_MS = 6000;
 
 	function slideTo(i: number) {
 		slideIndex  = ((i % slideArticles.length) + slideArticles.length) % slideArticles.length;
-		progressPct = 0;
+		cycle++;
 	}
 	function slideNext() { slideTo(slideIndex + 1); }
 	function slidePrev() { slideTo(slideIndex - 1); }
 	function startTimers() {
 		if (slideArticles.length < 2) return;
-		if (slideTimer)    clearInterval(slideTimer);
-		if (progressTimer) clearInterval(progressTimer);
-		progressPct = 0;
-		slideTimer    = setInterval(slideNext, SLIDE_MS);
-		progressTimer = setInterval(() => {
-			progressPct = Math.min(progressPct + 100 / (SLIDE_MS / 100), 100);
-		}, 100);
+		if (slideTimer) clearInterval(slideTimer);
+		cycle++;
+		slideTimer = setInterval(slideNext, SLIDE_MS);
 	}
-	onMount(startTimers);
+	// Ce diaporama n'existe que sans grille publiée : avec une grille, il ne tourne pas du tout.
+	onMount(() => { if (!hasGrid) startTimers(); });
 	onDestroy(() => {
-		if (slideTimer)    clearInterval(slideTimer);
-		if (progressTimer) clearInterval(progressTimer);
+		if (slideTimer) clearInterval(slideTimer);
 	});
 
 	const recentThreads   = $derived(threads.slice(0, 5));
@@ -100,11 +100,14 @@
 	<!-- Les 10 polices proposées par le thème du Homepage Builder (--nfont) : sans
 	     ce lien, choisir une police dans le panneau n'a aucun effet visuel, le
 	     navigateur retombe sur une police système générique. -->
-	<link href={GRID_GOOGLE_FONTS_URL} rel="stylesheet" />
+	<!-- Base de design v2 : la grille prend la police servie par l'instance (static/fonts/),
+	     aucune requête vers Google, donc aucune adresse de visiteur qui part chez un tiers. -->
+	{#if !designGrid}<link href={GRID_GOOGLE_FONTS_URL} rel="stylesheet" />{/if}
 </svelte:head>
 
 <style>
 	:global(.hp-root) { font-family: 'Inter', sans-serif; }
+	:global(.hp-root.hp-design) { font-family: var(--nx-font); background: var(--nx-bg); color: var(--nx-text); }
 	.sg  { font-family: 'Space Grotesk', sans-serif; }
 	/* ── Gradient text ── */
 	.gt {
@@ -127,7 +130,6 @@
 	.glass {
 		background: rgba(255,255,255,.035);
 		border: 1px solid rgba(255,255,255,.07);
-		backdrop-filter: blur(8px);
 		transition: background .2s, border-color .2s;
 	}
 	.glass:hover { background: rgba(255,255,255,.06); border-color: rgb(var(--nx-accent-2-rgb) / .3); }
@@ -144,6 +146,9 @@
 	.tile:hover::after { transform: scaleX(1); }
 
 	/* ── Slide cross-fade ── */
+	/* 60 crans, pas du continu : voir .as-progress dans ArticleSlideshow.svelte */
+	.slide-progress { transform-origin: left; animation: slide-progress 6s steps(60, end) both; }
+	@keyframes slide-progress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 	.sfade { animation: sfade .5s ease forwards; }
 	@keyframes sfade {
 		from { opacity: 0; transform: scale(1.04); }
@@ -214,7 +219,9 @@
 <!-- Le fond à points (et ses halos violet-cyan) n'apparaît plus quand la
      grille suit l'ambiance : il se montrait à travers le fond devenu
      transparent de la grille (signalé par Jonathan le 29/09). -->
-<div class="min-h-full hp-root" class:dotbg={!(hasGrid && gridTheme.follow_ambiance)}>
+<!-- Base de design v2 : la grille qui suit l'ambiance pose le fond et le texte de
+     la base (clair ou sombre selon le visiteur), sur toute la feuille. -->
+<div class="min-h-full hp-root" class:dotbg={!(hasGrid && gridTheme.follow_ambiance)} class:hp-design={designGrid}>
 
 <!-- ═══════════════════════════════════════════════════════════════════
      GRID BUILDER v2 — remplace tout le contenu si un layout est publié
@@ -404,7 +411,7 @@
 			<span class="sg text-[10px] font-black uppercase tracking-[.18em]" style="color: #4ade80">{tFn('home.online_members')}</span>
 		</div>
 		<p class="sg font-black text-4xl tabular-nums" style="color: #fff">{instance.online_count}</p>
-		<span class="text-[10px] mt-auto" style="color: #4b5563">{tFn('common.members_total', { count: instance.member_count.toLocaleString() })}</span>
+		<span class="text-[10px] mt-auto" style="color: #4b5563">{tFn(new Intl.PluralRules($locale).select(instance.member_count) === 'one' ? 'common.members_total_one' : 'common.members_total', { count: instance.member_count.toLocaleString() })}</span>
 	</div>
 
 	<!-- Tile 4 — Chat -->
@@ -500,8 +507,10 @@
 							        style="background: rgba(255,255,255,.15)"
 							        aria-label={tFn('home.slide_aria', { n: i+1 })}>
 								{#if i === slideIndex}
-									<span class="absolute top-[-1px] left-0 h-[3px] transition-none"
-									      style="width:{progressPct}%; background: linear-gradient(to right, var(--nx-accent-2-strong), var(--nx-cyan))"></span>
+									{#key cycle}
+										<span class="slide-progress absolute top-[-1px] left-0 h-[3px] w-full"
+										      style="animation-duration:{SLIDE_MS}ms; background: linear-gradient(to right, var(--nx-accent-2-strong), var(--nx-cyan))"></span>
+									{/key}
 								{/if}
 							</button>
 						{/each}

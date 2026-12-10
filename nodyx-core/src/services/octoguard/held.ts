@@ -35,7 +35,11 @@ export const HELD_MAX_PENDING_PER_AUTHOR = 5
 /** Le texte d'un contenu refusé ou expiré n'est pas gardé : effacé 30 jours après la décision. */
 export const HELD_RETENTION_DAYS = 30
 
-export type HeldKind = 'chat' | 'post' | 'thread' | 'post_edit'
+/**
+ * creation : une fiche du module Créations (lot C2a). La fiche existe déjà, en état « held » ; payload.creation_id la désigne.
+ * creation_edit : la modification d'une fiche PUBLIÉE (lot C2a-2). La version en ligne reste ; payload.values porte la nouvelle.
+ */
+export type HeldKind = 'chat' | 'post' | 'thread' | 'post_edit' | 'creation' | 'creation_edit'
 
 export interface HeldPayload {
   content:      string
@@ -44,6 +48,9 @@ export interface HeldPayload {
   tag_ids?:     string[]
   /** Conteúdo privado (trik_025): cargos que veem o tópico */
   grade_ids?:   string[]
+  creation_id?: string
+  /** creation_edit : les valeurs vérifiées de la fiche modifiée, appliquées à l'approbation */
+  values?:      unknown
 }
 
 export interface HoldInput {
@@ -55,7 +62,7 @@ export interface HoldInput {
   categoryId?: string | null
   payload:     HeldPayload
   /** rule_id vide : mis de côté par le bouclier anti-raid (rule_name « shield »), pas par une règle. */
-  rule:        { rule_id: string | null; rule_name: string; excerpt: string }
+  rule:        { rule_id: string | null; rule_name: string; excerpt: string; also_matched?: string[] }
 }
 
 export interface HeldRow {
@@ -120,7 +127,7 @@ export async function holdContent(input: HoldInput): Promise<HoldResult> {
       target_type:  'user',
       target_id:    input.authorId,
       target_label: input.rule.excerpt,
-      metadata:     { event_id: randomUUID(), ...(input.rule.rule_id ? { rule_id: input.rule.rule_id } : {}), rule_name: input.rule.rule_name, held_id: row.id, kind: input.kind, actor: 'octoguard:auto', would_be: false },
+      metadata:     { event_id: randomUUID(), ...(input.rule.rule_id ? { rule_id: input.rule.rule_id } : {}), rule_name: input.rule.rule_name, held_id: row.id, kind: input.kind, actor: 'octoguard:auto', would_be: false, ...(input.rule.also_matched?.length ? { also_matched: input.rule.also_matched } : {}) },
     })
   }
   return { ok: true, row }
@@ -133,13 +140,30 @@ export function holdRefusal(code: 'HELD_LIMIT' | 'HOLD_FAILED') {
     : { error: 'Could not hold the message for review', code: 'OCTOGUARD_BLOCKED', i18n_key: 'octoguard.blocked' }
 }
 
-export async function listPending(limit = 100): Promise<Array<HeldRow & { author_username: string; author_created_at: string; channel_name: string | null; thread_title: string | null }>> {
+export type PendingHeld = HeldRow & {
+  author_username: string; author_created_at: string; channel_name: string | null; thread_title: string | null
+  /** Catégorie du forum (celle du sujet, ou celle du nouveau sujet) : le chemin « Où » du dossier. */
+  place_category_id: string | null; category_name: string | null
+  /** Les autres règles réelles qui correspondaient aussi (D-E5b), lues dans le journal de la retenue. */
+  also_matched: string[] | null
+}
+
+export async function listPending(limit = 100): Promise<PendingHeld[]> {
   const { rows } = await db.query(
-    `SELECT h.*, u.username AS author_username, u.created_at AS author_created_at, ch.name AS channel_name, t.title AS thread_title
+    `SELECT h.*, u.username AS author_username, u.created_at AS author_created_at, ch.name AS channel_name, t.title AS thread_title,
+            cat.id AS place_category_id, cat.name AS category_name,
+            -- Le journal de la retenue est écrit dans la même requête : on borne la recherche
+            -- dans le temps (index sur created_at) au lieu de parcourir tout le journal.
+            (SELECT al.metadata->'also_matched' FROM admin_audit_log al
+              WHERE al.action = 'octoguard.message_held'
+                AND al.created_at BETWEEN h.created_at - interval '1 minute' AND h.created_at + interval '1 minute'
+                AND al.metadata->>'held_id' = h.id::text
+              LIMIT 1) AS also_matched
        FROM octoguard_held h
        JOIN users u ON u.id = h.author_id
        LEFT JOIN channels ch ON ch.id = h.channel_id
        LEFT JOIN threads  t  ON t.id  = h.thread_id
+       LEFT JOIN categories cat ON cat.id = COALESCE(h.category_id, t.category_id)
       WHERE h.status = 'pending'
       ORDER BY h.created_at ASC
       LIMIT $1`,
@@ -225,6 +249,8 @@ async function publish(h: HeldRow): Promise<string | null> {
     const post = await PostModel.create({ thread_id: h.thread_id, author_id: h.author_id, content: p.content })
     await sideEffect('cache', async () => { await redis.incr('threads:cache:ver') })
     await sideEffect('reputation', () => awardPoints(h.author_id, REPUTATION.REPLY))
+    // Une réponse retenue puis approuvée fait remonter la fiche comme une réponse directe (lot C2a-2)
+    await sideEffect('creation-advance', async () => { const { advanceOnAuthorPost } = await import('../creations/publish'); await advanceOnAuthorPost(h.thread_id!, h.author_id) })
     if (thread.author_id !== h.author_id) {
       await sideEffect('notification', () => NotificationModel.create({ user_id: thread.author_id, type: 'thread_reply', actor_id: h.author_id, thread_id: thread.id, post_id: post.id }))
     }
@@ -252,12 +278,35 @@ async function publish(h: HeldRow): Promise<string | null> {
     announceThread(thread.id)
     return thread.id
   }
+  if (h.kind === 'creation' && p.creation_id && h.category_id) {
+    // La fiche et son sujet lié, tout ou rien (services/creations/publish.ts) ; null = rien écrit
+    const { publishCreation, afterPublish } = await import('../creations/publish')
+    const done = await publishCreation(p.creation_id, 'held', h.category_id)
+    if (!done) return null
+    await sideEffect('creation', () => afterPublish(done))
+    return done.thread_id
+  }
+  if (h.kind === 'creation_edit' && p.creation_id && p.values) {
+    // La modification d'une fiche publiée, avec le titre du sujet lié, tout ou rien ; null = rien appliqué
+    const { applyPublishedEdit } = await import('../creations/publish')
+    const done = await applyPublishedEdit(p.creation_id, h.author_id, p.values as import('../creations/fiche').DraftValues)
+    return done?.id ?? null
+  }
   if (h.kind === 'post_edit' && h.post_id) {
     const post = await PostModel.updateContent(h.post_id, p.content, h.author_id)
     await sideEffect('cache', async () => { await redis.incr('threads:cache:ver') })
     return post?.id ?? null
   }
   return null
+}
+
+/** Une fiche refusée ou expirée redevient un brouillon : rien n'est perdu pour son auteur. Ne lève jamais. */
+async function creationBackToDraft(h: HeldRow): Promise<void> {
+  if (h.kind !== 'creation' || !h.payload.creation_id) return
+  try {
+    const { releaseHeldCreation } = await import('../creations/publish')
+    await releaseHeldCreation(h.payload.creation_id)
+  } catch (err) { console.warn('[octoguard:held] creation back to draft failed:', err) }
 }
 
 function tellAuthor(h: HeldRow, outcome: 'approved' | 'refused' | 'expired', publishedId: string | null) {
@@ -267,7 +316,7 @@ function tellAuthor(h: HeldRow, outcome: 'approved' | 'refused' | 'expired', pub
   void NotificationModel.create({
     user_id:   h.author_id,
     type:      outcome === 'approved' ? 'held_approved' : 'held_refused',
-    thread_id: h.kind === 'thread' && outcome === 'approved' ? publishedId : h.thread_id,
+    thread_id: (h.kind === 'thread' || h.kind === 'creation') && outcome === 'approved' ? publishedId : h.thread_id,
     meta:      { kind: h.kind, excerpt: h.payload.content.slice(0, 2000).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120), expired: outcome === 'expired' },
   }).then(async () => {
     const count = await NotificationModel.getUnreadCount(h.author_id).catch(() => 0)
@@ -308,6 +357,7 @@ export async function approveHeld(id: string, actor: { id: string; username: str
 export async function refuseHeld(id: string, actor: { id: string; username: string }): Promise<DecideResult> {
   const h = await claim(id, 'refused', actor.id)
   if (!h) return { ok: false, code: 'ALREADY_DECIDED' }
+  await creationBackToDraft(h)
   logOctoGuardAction({
     action: 'octoguard.held_refused', actor_id: actor.id,
     target_type: 'user', target_id: h.author_id, target_label: h.excerpt,
@@ -337,6 +387,7 @@ export async function expireHeld(): Promise<number> {
     [String(HELD_EXPIRY_HOURS)]
   )
   for (const h of rows) {
+    await creationBackToDraft(h)
     logOctoGuardAction({
       action: 'octoguard.held_expired', target_type: 'user', target_id: h.author_id, target_label: h.excerpt,
       metadata: { event_id: randomUUID(), actor: 'octoguard:auto', held_id: h.id, kind: h.kind, rule_name: h.rule_name },

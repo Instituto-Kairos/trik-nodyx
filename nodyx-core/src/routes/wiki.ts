@@ -4,16 +4,17 @@
  * Prefix: /api/v1/wiki
  *
  * Permissions:
- *   - Read  : any authenticated member
+ *   - Read  : any authenticated member ; a visitor without an account reads
+ *             only the pages marked public (is_public), the others answer 404
  *   - Write : admin or moderator only
  *   - Delete: admin or moderator only
  */
 
 import { moderateText, textForModeration, blockedBody } from '../services/octoguard/moderate'
-import { FastifyInstance } from 'fastify'
+import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import { z }               from 'zod'
-import { db }              from '../config/database.js'
-import { requireAuth }     from '../middleware/auth.js'
+import { db, redis }       from '../config/database.js'
+import { requireAuth, optionalAuth } from '../middleware/auth.js'
 import { getInstanceCommunityId } from '../middleware/adminOnly.js'
 import { rateLimit }       from '../middleware/rateLimit.js'
 import { validate }        from '../middleware/validate.js'
@@ -32,6 +33,14 @@ async function cleanWikiContent(raw: string): Promise<string> {
   if (!raw) return ''
   const rehost = await rehostExternalImages(raw)
   return sanitize(rehost.html)
+}
+
+// Lecture ouverte aux visiteurs (optionalAuth), mais un membre banni reste refusé
+// comme avec requireAuth : sinon sa session lui rouvrirait les pages réservées.
+async function rejectBanned(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  if (request.user && await redis.exists(`banned:${request.user.userId}`)) {
+    return reply.code(403).send({ error: 'You are banned from this community', code: 'BANNED' })
+  }
 }
 
 // ── Slug generation ───────────────────────────────────────────────────────────
@@ -85,7 +94,7 @@ async function salvarCapitulos(
   for (const [pos, ch] of chapters.entries()) {
     await client.query(
       `INSERT INTO wiki_chapters (page_id, position, title, content) VALUES ($1, $2, $3, $4)`,
-      [pageId, pos, ch.title, ch.content],
+      [pageId, pos, ch.title, await cleanWikiContent(ch.content)],
     )
   }
 }
@@ -93,8 +102,11 @@ async function salvarCapitulos(
 const CreateBody = z.object({
   title:     z.string().min(1).max(200),
   content:   z.string(),
-  excerpt:   z.string().max(500).optional(),
-  category:  z.string().max(100).optional(),
+  // null = vide : le formulaire envoie null pour un résumé ou une catégorie laissés vides
+  // (facultatifs). Refusé avant le 02/12 : impossible de créer une page sans catégorie,
+  // ni d'effacer un résumé en modification, et l'erreur brute s'affichait en anglais.
+  excerpt:   z.string().max(500).nullable().optional(),
+  category:  z.string().max(100).nullable().optional(),
   is_public: z.boolean().optional(),
   chapters:  Chapters.optional(),
 })
@@ -102,8 +114,11 @@ const CreateBody = z.object({
 const UpdateBody = z.object({
   title:     z.string().min(1).max(200).optional(),
   content:   z.string().optional(),
-  excerpt:   z.string().max(500).optional(),
-  category:  z.string().max(100).optional(),
+  // null = vide : le formulaire envoie null pour un résumé ou une catégorie laissés vides
+  // (facultatifs). Refusé avant le 02/12 : impossible de créer une page sans catégorie,
+  // ni d'effacer un résumé en modification, et l'erreur brute s'affichait en anglais.
+  excerpt:   z.string().max(500).nullable().optional(),
+  category:  z.string().max(100).nullable().optional(),
   is_public: z.boolean().optional(),
   chapters:  Chapters.optional(),
 })
@@ -114,10 +129,14 @@ export default async function wikiRoutes(app: FastifyInstance) {
   const guard = requireModule('wiki')
 
   // GET /api/v1/wiki — list all pages (optionally filtered by category)
-  app.get('/', { preHandler: [rateLimit, requireAuth, guard] }, async (request, reply) => {
+  // Un visiteur sans compte ne voit que les pages publiques (is_public) : avant le
+  // 10/12/2026 la lecture exigeait un compte, et la case « page publique » ne
+  // servait à rien (un wiki de jeu restait invisible des visiteurs et des moteurs).
+  app.get('/', { preHandler: [rateLimit, optionalAuth, rejectBanned, guard] }, async (request, reply) => {
     const q        = request.query as Record<string, string>
     const category = q.category ?? null
     const search   = q.search   ?? null
+    const visitor  = !request.user
 
     let sql = `
       SELECT w.id, w.slug, w.title, w.excerpt, w.category,
@@ -130,6 +149,8 @@ export default async function wikiRoutes(app: FastifyInstance) {
     const params: unknown[] = []
     let   i = 1
 
+    if (visitor) sql += ` AND w.is_public = true`
+
     if (category) { sql += ` AND w.category = $${i++}`;                         params.push(category) }
     if (search)   { sql += ` AND w.title ILIKE $${i++}`;                        params.push(`%${search}%`) }
 
@@ -138,14 +159,14 @@ export default async function wikiRoutes(app: FastifyInstance) {
     const { rows: pages } = await db.query(sql, params)
 
     const { rows: cats } = await db.query(
-      `SELECT DISTINCT category FROM wiki_pages WHERE category IS NOT NULL ORDER BY category`
+      `SELECT DISTINCT category FROM wiki_pages WHERE category IS NOT NULL${visitor ? ' AND is_public = true' : ''} ORDER BY category`
     )
 
     return reply.send({ pages, categories: cats.map((r: { category: string }) => r.category) })
   })
 
   // GET /api/v1/wiki/:slug — single page with full content
-  app.get('/:slug', { preHandler: [rateLimit, requireAuth, guard] }, async (request, reply) => {
+  app.get('/:slug', { preHandler: [rateLimit, optionalAuth, rejectBanned, guard] }, async (request, reply) => {
     const { slug } = request.params as { slug: string }
 
     const { rows } = await db.query(
@@ -161,7 +182,11 @@ export default async function wikiRoutes(app: FastifyInstance) {
       [slug]
     )
 
-    if (!rows.length) return reply.code(404).send({ error: 'Page introuvable.' })
+    // Une page réservée aux membres répond comme une page qui n'existe pas : un
+    // visiteur n'apprend même pas qu'elle existe.
+    if (!rows.length || (!request.user && !rows[0].is_public)) {
+      return reply.code(404).send({ error: 'Page introuvable.', code: 'WIKI_PAGE_NOT_FOUND' })
+    }
 
     const { rows: chapters } = await db.query(
       `SELECT id, position, title, content FROM wiki_chapters
@@ -174,7 +199,8 @@ export default async function wikiRoutes(app: FastifyInstance) {
 
     // Nettoyée aussi à la lecture : rien de ce qui aurait été enregistré avant
     // le correctif (contenu brut) ne peut s'exécuter chez le lecteur.
-    return reply.send({ ...rows[0], content: sanitize(rows[0].content ?? ''), chapters })
+    return reply.send({ ...rows[0], content: sanitize(rows[0].content ?? ''),
+      chapters: chapters.map(ch => ({ ...ch, content: sanitize(ch.content ?? '') })) })
   })
 
   // POST /api/v1/wiki — create a new page (admin / moderator only)

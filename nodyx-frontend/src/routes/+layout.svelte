@@ -8,7 +8,7 @@
 	import { page } from '$app/state';
 	import { browser } from '$app/env';
 	import { goto, beforeNavigate } from '$app/navigation';
-	import { initSocket, unreadCountStore, chatMentionStore, dmUnreadStore, onlineMembersStore, channelsStore, getSocket } from '$lib/socket';
+	import { initSocket, unreadCountStore, chatMentionStore, dmUnreadStore, onlineMembersStore, liveMembersStore, channelsStore, getSocket } from '$lib/socket';
 	import StreamerNotifListener from '$lib/components/streamer/StreamerNotifListener.svelte';
 	import TrikBotCard from '$lib/components/trik/TrikBotCard.svelte';
 	import { tryAutoConnect } from '$lib/socket';
@@ -17,6 +17,8 @@
 	import { isAdminThemed } from '$lib/adminTheme';
 	import { buildNameStyle, buildAnimClass, ensureFontLoaded, GOOGLE_FONTS_URL } from '$lib/nameEffects';
 	import VoicePanel from '$lib/components/VoicePanel.svelte';
+	import WallpaperStill from '$lib/components/layout/WallpaperStill.svelte';
+	import { installThumbFallback, thumb, thumbSrcset } from '$lib/thumb';
 	import StageView from '$lib/components/StageView.svelte';
 	import { stageOpenStore } from '$lib/stageStore';
 	import CommandPalette from '$lib/components/CommandPalette.svelte';
@@ -28,7 +30,7 @@
 	import { overlayScroll } from '$lib/actions/overlayScroll';
 	import { editZone } from '$lib/actions/editZone';
 	import EditOverlay from '$lib/components/appearance/EditOverlay.svelte';
-	import { shellThemeCss, backdropSource, DEFAULT_SHELL_THEME, type ShellTheme } from '$lib/shellTheme';
+	import { shellThemeCss, backdropSource, designFontHref, DEFAULT_SHELL_THEME, type ShellTheme } from '$lib/shellTheme';
 	import { shellPreview, identityPreview } from '$lib/shellPreview';
 	import NodyxVersionBadge from '$lib/components/NodyxVersionBadge.svelte';
 	import FloatingReactions from '$lib/components/FloatingReactions.svelte';
@@ -50,6 +52,9 @@
 	import { activeCommunityNameStore, panelCollapsedStore, membersCollapsedStore } from '$lib/communityStore';
 	import { playMention, playDm } from '$lib/sounds';
 	import ReportDialog from '$lib/components/ReportDialog.svelte';
+	import CharterDoor from '$lib/components/charter/CharterDoor.svelte';
+	import { charterReadable } from '$lib/charter/readable';
+	import { TEAM_CHARTER_EVENT, isTeamCharterRefusal } from '$lib/charter/teamDoor';
 	import HelpOverlay from '$lib/components/HelpOverlay.svelte';
 	const tFn = $derived($t)
 
@@ -132,7 +137,6 @@
 
 	// ── Activités en temps réel ────────────────────────────────────────────────
 	// Dérivé des stores voice : aucune modif backend requise.
-	// Extensible : ajouter streamingUserIds quand le plugin Twitch Rust sera prêt.
 	const screenSharingUserIds = $derived((() => {
 		const ids = new Set<string>()
 		// Partages distants : socketId → userId via peers
@@ -147,8 +151,9 @@
 		}
 		return ids
 	})())
-	// Hook futur plugin Twitch/streaming — à peupler par le plugin Rust
-	const streamingUserIds = $derived(new Set<string>())
+	// Membres en direct sur Twitch (lot L10) : ceux qui l'ont activé, lus toutes les 2 minutes par le cœur
+	const liveMembers      = $derived($liveMembersStore)
+	const streamingUserIds = $derived(new Set(liveMembers.map(m => m.user_id)))
 
 	// Reset chat mention badge when user is on /chat
 	$effect(() => {
@@ -192,6 +197,8 @@
 	// rien choisi.
 	const shellCss        = $derived(shellThemeCss(shellTheme, { legacy: !!($shellPreview ?? (data as any).shellTheme) }));
 	const shellBackdrop   = $derived(backdropSource(shellTheme, communityBanner));
+	// Base de design v2 : la police choisie, servie par l'instance (static/fonts/).
+	const designFont      = $derived(designFontHref(shellTheme));
 	const rawNetworkInstances = $derived((data as any).networkInstances as Array<{
 		slug: string; name: string; url: string;
 		logo_url: string | null; members: number; online: number; last_seen: string | null;
@@ -258,6 +265,47 @@
 	// Le fuseau du lecteur, pour les heures d'événement (lib/eventTime) : connu dès que
 	// la page est chargée ; avant, on affiche l'heure de l'organisateur en le disant.
 	onMount(() => { viewerZone.set(browserZone()); });
+	// Une vignette qui ne charge pas retombe sur l'image d'origine (lib/thumb)
+	onMount(() => installThumbFallback());
+
+	// ── La charte des membres (lot 7d, CDC §E4j) ─────────────────────────────
+	// Un membre connecté qui doit la signer la voit à chaque page, et la porte ne se
+	// ferme pas. Pas sur l'administration (l'équipe doit pouvoir éteindre ou corriger une
+	// charte) ni sur les pages de connexion. Le serveur refuse de toute façon toute
+	// écriture tant qu'elle n'est pas signée.
+	let charterDoor = $state(false)
+	// La porte de l'équipe (lot 7e) : un outil de l'équipe a répondu « signe d'abord la
+	// charte de l'équipe » (requête ou socket). Elle se ferme (« Plus tard ») : seuls les
+	// outils attendent. Dans l'admin, c'est /admin/team-charter qui s'en charge.
+	let teamDoor = $state(false)
+	onMount(() => {
+		const open = () => { if (!page.url.pathname.startsWith('/admin')) teamDoor = true }
+		window.addEventListener(TEAM_CHARTER_EVENT, open)
+		// Observer (sans rien changer) les réponses de l'API : 89 appels passent par fetch
+		// directement, un seul point d'écoute vaut mieux que 89 retouches.
+		const nativeFetch = window.fetch
+		const watched: typeof window.fetch = async (...args) => {
+			const res = await nativeFetch(...args)
+			if (res.status === 403) void isTeamCharterRefusal(res).then(yes => { if (yes) open() })
+			return res
+		}
+		window.fetch = watched
+		return () => {
+			window.removeEventListener(TEAM_CHARTER_EVENT, open)
+			if (window.fetch === watched) window.fetch = nativeFetch
+		}
+	})
+	const charterHere = $derived(!/^\/(admin|login|register|auth|reset-password|banned)(\/|$)/.test(page.url.pathname))
+	async function checkCharter(token: string) {
+		try {
+			const res = await fetch('/api/v1/charter/status', { headers: { Authorization: `Bearer ${token}` } })
+			if (res.ok) {
+				const j = await res.json()
+				charterDoor = j.members === true
+				charterReadable.set({ members: j.readable?.members === true, team: j.readable?.team === true })
+			}
+		} catch { /* en panne : personne n'est enfermé dehors */ }
+	}
 
 	onMount(() => {
 		if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
@@ -367,6 +415,7 @@
 		if (data.user && data.token && !data.user.is_banned) {
 			// SSR provided a valid session — use it directly (skip if banned)
 			initSocket(data.token, data.unreadCount ?? 0)
+			checkCharter(data.token)
 
 			// Clé de chiffrement DM : enregistrée ici, sur TOUTE page, pas
 			// seulement en ouvrant une conversation. Avant ce correctif, la
@@ -660,11 +709,20 @@
 	// Une page qui peignait son propre fond les masquait (vieuxlooters, 29/10).
 	// main porte aussi .nx-themed : contenu rédigé, éditeur et menus déroulants
 	// de la page suivent le thème (variables --prose-*, variante themed:, app.css).
-	const SHEET_THEMED = ['/feed', '/help', '/members', '/forum', '/wiki', '/calendar', '/tasks', '/dm', '/musique', '/garden', '/auth/login', '/auth/register', '/notifications', '/search', '/polls', '/library', '/discover', '/users', '/settings', '/canvas', '/about', '/communities', '/reputation', '/status']
+	const SHEET_THEMED = ['/feed', '/help', '/members', '/forum', '/wiki', '/calendar', '/tasks', '/dm', '/musique', '/garden', '/auth/login', '/auth/register', '/notifications', '/search', '/polls', '/library', '/discover', '/users', '/settings', '/canvas', '/about', '/communities', '/reputation', '/status', '/charter', '/creations']
 	// Exclusions : sous-routes pas encore migrées d'un préfixe thémé (éditeur de profil).
 	const SHEET_NOT_THEMED: string[] = []
+	// Base de design v2 : l'accueil est thémé quand SA GRILLE publiée suit l'ambiance (ses blocs
+	// lisent alors les --nx-*). L'ancien accueil, sombre codé en dur, ne l'est jamais.
+	const homeDesign = $derived(
+		page.url.pathname === '/' && shellTheme.version === 2 &&
+		!!(page.data as any)?.gridLayout?.rows?.length && !!(page.data as any)?.gridTheme?.follow_ambiance
+	)
 	const sheetThemed = $derived(
-		isAdminThemed(page.url.pathname) || (
+		// Une page d'erreur (+error.svelte) peut tomber à n'importe quelle adresse : elle suit
+		// le thème comme les pages migrées, sinon fond sombre codé en dur derrière sa carte.
+		!!page.error ||
+		isAdminThemed(page.url.pathname) || homeDesign || (
 			SHEET_THEMED.some(p => page.url.pathname === p || page.url.pathname.startsWith(p + '/')) &&
 			!SHEET_NOT_THEMED.some(p => page.url.pathname === p || page.url.pathname.startsWith(p + '/'))
 		)
@@ -696,7 +754,9 @@
 	const isBareRoute = $derived(
 		page.url.pathname.startsWith('/overlay/') ||
 		page.url.pathname.startsWith('/deck/') ||
-		page.url.pathname === '/translate',
+		page.url.pathname === '/translate' ||
+		// Le nouvel éditeur de page d'accueil : plein écran, sa propre barre (lot L1a)
+		page.url.pathname === '/admin/homepage/editeur',
 	)
 
 	// Active channel ID from URL (used on /chat to highlight the current channel)
@@ -863,6 +923,7 @@
 <svelte:window onkeydown={handleGlobalKeydown} />
 
 <svelte:head>
+	{#if designFont}<link rel="stylesheet" href={designFont} />{/if}
 	<!-- The favicon is intentionally not overridden by the community logo
 	     anymore. It stays the Nodyx brand mark declared in app.html (and
 	     a self-hoster can replace static/favicon.ico if they want their
@@ -920,10 +981,10 @@
 
 	{#if shellBackdrop && !hasMatrix}
 		<!-- Papier peint du contenant flottant : le décor choisi dans l'ambiance
-		     (la bannière par défaut), flouté (app.css, .nx-wallpaper).
+		     (la bannière par défaut), flouté (app.css, .nx-wallpaper), FIXE (WallpaperStill).
 		     Décoratif, masqué sous 1024px. -->
 		<div class="nx-wallpaper" aria-hidden="true">
-			<img src={shellBackdrop} alt="" decoding="async" fetchpriority="low" />
+			<WallpaperStill src={shellBackdrop} />
 		</div>
 	{/if}
 
@@ -1138,6 +1199,7 @@
 			{memberCount}
 			{screenSharingUserIds}
 			{streamingUserIds}
+			{liveMembers}
 			nodyxVersion={data.nodyxVersion ?? 'unknown'}
 			onShowScreenPreview={showScreenPreview}
 			onHideScreenPreview={() => { screenPreview = null }}
@@ -1210,7 +1272,7 @@
 		<a href="/users/{user.username}"
 		   class="flex-1 flex flex-col items-center justify-center py-2 min-h-14 gap-0.5 {page.url.pathname.startsWith('/users/') ? 'text-[var(--nx-header-accent)]' : 'text-gray-500'}">
 			{#if user.avatar}
-				<img src={user.avatar} class="w-5 h-5 rounded-full object-cover" alt="" />
+				<img src={thumb(user.avatar, 20)} srcset={thumbSrcset(user.avatar, 20)} class="w-5 h-5 rounded-full object-cover" alt="" />
 			{:else}
 				<div class="w-5 h-5 rounded-full bg-indigo-700 flex items-center justify-center text-[9px] font-bold text-white">
 					{user.username.charAt(0).toUpperCase()}
@@ -1308,7 +1370,7 @@
 				transition:fade={{ duration: 200 }}
 			>
 				{#if evt.avatar}
-					<img src={evt.avatar} alt={evt.username} class="w-6 h-6 rounded-full object-cover shrink-0" />
+					<img src={thumb(evt.avatar, 24)} srcset={thumbSrcset(evt.avatar, 24)} alt={evt.username} class="w-6 h-6 rounded-full object-cover shrink-0" />
 				{:else}
 					<div class="w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold text-white shrink-0"
 					     style="background: linear-gradient(135deg, var(--nx-accent-2-strong), var(--nx-cyan-deep))">
@@ -1382,6 +1444,15 @@
 		anchorEl={botPopupAnchor}
 		onclose={() => { botPopupOpen = false; botPopupAnchor = null; }}
 	/>
+{/if}
+
+<!-- La charte des membres (lot 7d) : une vraie porte, sur toute page, tant qu'elle n'est pas signée -->
+{#if charterDoor && charterHere && user}
+	<CharterDoor audience="members" username={user.username} token={data.token} onclose={() => (charterDoor = false)} />
+{/if}
+<!-- La charte de l'équipe (lot 7e) : ouverte par un outil de l'équipe qui a refusé -->
+{#if teamDoor && user && !charterDoor && !page.url.pathname.startsWith('/admin')}
+	<CharterDoor audience="team" closable username={user.username} token={data.token} onclose={() => (teamDoor = false)} />
 {/if}
 
 <!-- Fenêtre « Signaler », une pour tout le site (lib/report.ts) -->

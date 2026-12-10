@@ -47,9 +47,12 @@
 			items: [
 				{ href: '/admin/appearance',       labelKey: 'anav.lbl_appearance',   iconPath: 'M7 21a4 4 0 01-4-4V5a2 2 0 012-2h4a2 2 0 012 2v12a4 4 0 01-4 4zm0 0h12a2 2 0 002-2v-4a2 2 0 00-2-2h-2.343M11 7.343l1.657-1.657a2 2 0 012.828 0l2.829 2.829a2 2 0 010 2.828l-8.486 8.485M7 17h.01' },
 				{ href: '/admin/homepage',         labelKey: 'anav.lbl_homepage',     iconPath: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6' },
+				// Le nouvel éditeur (lot L1a) ; l'ancien builder reste jusqu'au lot L1d
+				{ href: '/admin/homepage/editeur', labelKey: 'anav.lbl_home_editor', iconPath: 'M3 5a2 2 0 012-2h14a2 2 0 012 2v14a2 2 0 01-2 2H5a2 2 0 01-2-2V5zM3 9h18M9 21V9' },
 				{ href: '/admin/homepage/builder', labelKey: 'anav.lbl_grid_builder', iconPath: 'M4 5a1 1 0 011-1h14a1 1 0 011 1v2a1 1 0 01-1 1H5a1 1 0 01-1-1V5zM4 13a1 1 0 011-1h6a1 1 0 011 1v6a1 1 0 01-1 1H5a1 1 0 01-1-1v-6zM16 13a1 1 0 011-1h2a1 1 0 011 1v6a1 1 0 01-1 1h-2a1 1 0 01-1-1v-6z' },
 				{ href: '/admin/widgets',          labelKey: 'anav.lbl_widgets',      iconPath: 'M11 4a2 2 0 114 0v1a1 1 0 001 1h3a1 1 0 011 1v3a1 1 0 01-1 1h-1a2 2 0 100 4h1a1 1 0 011 1v3a1 1 0 01-1 1h-3a1 1 0 01-1-1v-1a2 2 0 10-4 0v1a1 1 0 01-1 1H7a1 1 0 01-1-1v-3a1 1 0 00-1-1H4a2 2 0 110-4h1a1 1 0 001-1V7a1 1 0 011-1h3a1 1 0 001-1V4z' },
 				{ href: '/admin/extensions',       labelKey: 'anav.lbl_extensions',   iconPath: 'M11 4a2 2 0 114 0v1a1 1 0 001 1h3a1 1 0 011 1v3a1 1 0 01-1 1h-1a2 2 0 100 4h1a1 1 0 011 1v3a1 1 0 01-1 1h-3a1 1 0 01-1-1v-1a2 2 0 10-4 0v1a1 1 0 01-1 1H7a1 1 0 01-1-1v-3a1 1 0 00-1-1H4a2 2 0 110-4h1a1 1 0 001-1V7a1 1 0 011-1h3a1 1 0 001-1V4z' },
+				{ href: '/admin/creations',        labelKey: 'anav.lbl_creations', iconPath: 'M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z' },
 				{ href: '/admin/media',            labelKey: 'anav.lbl_media',  iconPath: 'M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z' },
 				{ href: '/admin/assets',           labelKey: 'anav.lbl_assets',       iconPath: 'M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4' },
 				{ href: '/admin/emblemas',         labelKey: 'anav.lbl_emblemas',     iconPath: 'M9 12l2 2 4-4M7.835 4.697a3.42 3.42 0 001.946-.806 3.42 3.42 0 014.438 0 3.42 3.42 0 001.946.806 3.42 3.42 0 013.138 3.138 3.42 3.42 0 00.806 1.946 3.42 3.42 0 010 4.438 3.42 3.42 0 00-.806 1.946 3.42 3.42 0 01-3.138 3.138 3.42 3.42 0 00-1.946.806 3.42 3.42 0 01-4.438 0 3.42 3.42 0 00-1.946-.806 3.42 3.42 0 01-3.138-3.138 3.42 3.42 0 00-.806-1.946 3.42 3.42 0 010-4.438 3.42 3.42 0 00.806-1.946 3.42 3.42 0 013.138-3.138z' },
@@ -158,6 +161,13 @@
 	})
 </script>
 
+{#if (data as { teamCharter?: boolean }).teamCharter}
+	<!-- La charte de l'équipe (lot 7e) : ni menu ni outils tant qu'elle n'est pas signée -->
+	<div class="flex flex-1 min-h-0 flex-col">{@render children()}</div>
+{:else if page.url.pathname === '/admin/homepage/editeur'}
+	<!-- Le nouvel éditeur de page d'accueil : plein écran, hors du cadre de l'admin (lot L1a) -->
+	{@render children()}
+{:else}
 <div class="adm-shell flex flex-1 min-h-0 {themed ? '' : 'nx-on-dark'}">
 
 	<!-- Voile, sous `lg` uniquement : le tiroir se ferme au clic a cote. -->
@@ -305,11 +315,12 @@
 			<span class="adm-mobilebar-title">{current ? tFn(current.labelKey) : tFn('anav.admin_title')}</span>
 		</div>
 
-		<main class="adm-main flex-1 overflow-auto">
+		<div class="adm-main flex-1 overflow-auto">
 			{@render children()}
-		</main>
+		</div>
 	</div>
 </div>
+{/if}
 
 <style>
 	.adm-shell { color: var(--nx-text); }

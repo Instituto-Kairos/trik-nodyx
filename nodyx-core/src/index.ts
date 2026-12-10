@@ -3,9 +3,10 @@ import { buildLoggerOptions, journaliserAcces } from './config/logger'
 import { getClientIp } from './utils/clientIp'
 import { Server } from 'socket.io'
 import fastifyStatic from '@fastify/static'
+import { uploadsStaticOptions } from './config/uploadsStatic'
 import fastifyMultipart from '@fastify/multipart'
 import fastifyCors, { type FastifyCorsOptions } from '@fastify/cors'
-import path from 'path'
+import { corsRefused } from './utils/corsRefused'
 import { getRandomFortune } from './fortunes'
 import { db, redis } from './config/database'
 import { getTrustProxy } from './config/trustedProxies'
@@ -32,12 +33,16 @@ import eventRoutes           from './routes/events'
 import geoRoutes from './routes/geo'
 import linksRoutes           from './routes/links'
 import commandsRoutes        from './routes/commands'
+import gamesRoutes           from './routes/games'
+import { charterRoutes, charterAdminRoutes } from './routes/charter'
+import thumbnailRoutes       from './routes/thumbnails'
 import mentionsRoutes        from './routes/mentions'
 import authenticatorRoutes   from './routes/authenticator'
 import taskRoutes            from './routes/tasks'
 import honeypotRoutes        from './routes/honeypot'
 import totpRoutes            from './routes/totp'
 import wikiRoutes            from './routes/wiki'
+import creationsRoutes, { creationsAdminRoutes } from './routes/creations'
 import socialRoutes          from './routes/social'
 import memberRoutes          from './routes/members'
 import { widgetStoreRoutes } from './routes/widgetStore'
@@ -114,7 +119,7 @@ function checkAppOrigin(origin: string | undefined, cb: (err: Error | null, ok: 
   ].filter(Boolean) as string[]
   if (typeof corsOrigin === 'boolean' && corsOrigin) return cb(null, true)
   if (allowed.some(o => origin === o)) return cb(null, true)
-  cb(new Error('CORS: origin non autorisée'), false)
+  cb(corsRefused(), false)
 }
 
 /**
@@ -149,11 +154,10 @@ server.register(fastifyCors, () => (req: FastifyRequest, cb: (err: Error | null,
 })
 
 // ── Static files (uploads) ───────────────────────────────────
-server.register(fastifyStatic, {
-  root:       path.join(process.cwd(), 'uploads'),
-  prefix:     '/uploads/',
-  decorateReply: false,
-})
+server.register(fastifyStatic, uploadsStaticOptions())
+
+// Vignettes : /uploads/_w/<largeur>/… (plus précis que /uploads/*, il passe avant)
+server.register(thumbnailRoutes)
 
 // ── URLs antigas de uploads/posts (trik_019) ─────────────────
 // As imagens soltas foram migradas para assets Bulk (scripts/
@@ -265,12 +269,17 @@ server.register(eventRoutes,          { prefix: '/api/v1/events' })
 server.register(geoRoutes,            { prefix: '/api/v1/geo' })
 server.register(linksRoutes,          { prefix: '/api/v1/links' })
 server.register(commandsRoutes,       { prefix: '/api/v1/commands' })
+server.register(gamesRoutes,          { prefix: '/api/v1/games' })
+server.register(charterRoutes,        { prefix: '/api/v1/charter' })
+server.register(charterAdminRoutes,   { prefix: '/api/v1/admin/charter' })
 server.register(mentionsRoutes,       { prefix: '/api/v1/mentions' })
 server.register(authenticatorRoutes,  { prefix: '/api/auth' })
 server.register(taskRoutes,           { prefix: '/api/v1/tasks' })
 server.register(honeypotRoutes,       { prefix: '/api/v1' })
 server.register(totpRoutes,           { prefix: '/api/v1/auth/totp' })
 server.register(wikiRoutes,           { prefix: '/api/v1/wiki' })
+server.register(creationsRoutes,      { prefix: '/api/v1/creations' })
+server.register(creationsAdminRoutes, { prefix: '/api/v1/admin/creations' })
 server.register(socialRoutes,         { prefix: '/api/v1/social' })
 server.register(memberRoutes,         { prefix: '/api/v1/members' })
 server.register(widgetStoreRoutes,    { prefix: '/api/v1' })

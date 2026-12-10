@@ -1,6 +1,8 @@
 <script lang="ts">
+	import { isGuestLink } from '$lib/homepage/visitorOnly'
 	import { onMount, onDestroy } from 'svelte'
 	import { t } from '$lib/i18n'
+	import { thumb, thumbSrcset } from '$lib/thumb'
 	const tFn = $derived($t)
 
 	interface OnlineMember {
@@ -67,7 +69,8 @@
 	const showCta  = $derived((config.show_cta as boolean) ?? false)
 	const ctaText  = $derived((config.cta_text as string) || '')
 	const ctaUrl   = $derived((config.cta_url as string) || '')
-	const ctaVisible = $derived(showCta && !!ctaText && !!ctaUrl)
+	// Un membre connecté ne voit pas un bouton « Rejoindre » ou « Se connecter »
+	const ctaVisible = $derived(showCta && !!ctaText && !!ctaUrl && !(user && isGuestLink(ctaUrl)))
 
 	// ── Docks (stats / membres en ligne) — mêmes clés que hero-banner ──────────
 	const showStats  = $derived((config.show_stats as boolean) ?? true)
@@ -83,7 +86,12 @@
 	let dispOnline  = $state(0)
 	let dispThreads = $state(0)
 
+	// Une animation par chiffre (repéré par son setter) : une nouvelle cible arrête la
+	// précédente, sinon celle du départ finit après et réécrit l'ancien chiffre.
+	const timers = new Map<(v: number) => void, ReturnType<typeof setInterval>>()
+	const setOnline = (v: number) => { dispOnline = v }
 	function animateTo(get: () => number, set: (v: number) => void, target: number) {
+		clearInterval(timers.get(set))
 		const start = get()
 		const diff  = target - start
 		if (!diff) return
@@ -93,6 +101,7 @@
 			set(Math.round(start + diff * Math.min(1, step / 40)))
 			if (step >= 40) { set(target); clearInterval(timer) }
 		}, 25)
+		timers.set(set, timer)
 	}
 
 	let onlineMembers = $state<OnlineMember[]>([])
@@ -110,17 +119,17 @@
 
 	onMount(async () => {
 		animateTo(() => dispMembers, v => dispMembers = v, rawMembers)
-		animateTo(() => dispOnline,  v => dispOnline  = v, rawOnline)
+		animateTo(() => dispOnline,  setOnline, rawOnline)
 		animateTo(() => dispThreads, v => dispThreads = v, rawThreads)
 
 		const { onlineMembersStore } = await import('$lib/socket')
 		_unsub = onlineMembersStore.subscribe(members => {
 			onlineMembers = members
-			if (members.length > 0) dispOnline = members.length
+			if (members.length > 0) animateTo(() => dispOnline, setOnline, members.length)
 		})
 	})
 
-	onDestroy(() => _unsub?.())
+	onDestroy(() => { _unsub?.(); timers.forEach(t => clearInterval(t)) })
 
 	function glowStyle(m: OnlineMember): string {
 		if (!m.nameGlow) return ''
@@ -134,7 +143,7 @@
 	<div class="hdr-canvas noise" style="height:{height}">
 
 		{#if showBackground && bgImageUrl}
-			<img src={bgImageUrl} alt="" class="hdr-bg"
+			<img src={thumb(bgImageUrl, 1536)} alt="" class="hdr-bg" decoding="async"
 				style="object-position:{bgOffsetX}% {bgOffsetY}%; transform-origin:{bgOffsetX}% {bgOffsetY}%; transform: scale({bgScale})" />
 			<div class="hdr-overlay" style="opacity:{overlayOpacity}"></div>
 		{/if}
@@ -142,7 +151,7 @@
 		{#if showLogo}
 			<div class="hdr-logo-wrap" style="left:{logoOffsetX}%; top:{logoOffsetY}%; width:{logoSize}px; height:{logoSize}px;">
 				{#if logoUrl}
-					<img src={logoUrl} alt={name} class="hdr-logo-img" />
+					<img src={thumb(logoUrl, logoSize)} srcset={thumbSrcset(logoUrl, logoSize)} alt={name} class="hdr-logo-img" />
 				{:else}
 					<div class="hdr-logo-fallback" style="font-size:{Math.round(logoSize * 0.42)}px">{heroLetter}</div>
 				{/if}
@@ -197,7 +206,7 @@
 					{#each visibleMembers as m (m.userId)}
 						<div class="hdr-avatar" style={glowStyle(m)}>
 							{#if m.avatar}
-								<img src={m.avatar} alt="" />
+								<img src={thumb(m.avatar, 28)} srcset={thumbSrcset(m.avatar, 28)} alt="" />
 							{:else}
 								<span class="hdr-avatar-letter">{m.username.charAt(0).toUpperCase()}</span>
 							{/if}

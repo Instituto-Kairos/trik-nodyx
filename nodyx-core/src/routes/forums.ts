@@ -23,9 +23,11 @@ import { checkHtmlContent } from '../services/contentFilter'
 import { io } from '../socket/io'
 import { can, getAccess, communityOfThread, outranks, rankOf } from '../services/permissions'
 import { isUserMuted } from '../services/octoguard'
+import { charterGate, charterRefusal, teamCharterBlocks, TEAM_UNSIGNED } from '../services/charter'
 import { moderateText, textForModeration, blockedBody, heldBody } from '../services/octoguard/moderate'
 import { holdContent, holdRefusal } from '../services/octoguard/held'
 import { fileAutoReport } from '../services/octoguard/autoReport'
+import { advanceOnAuthorPost } from '../services/creations/publish'
 import { announceThread } from '../services/webhooks/announce'
 import * as TrikModel from '../models/trik'
 import { processScenePost, revertScenePost, revertThreadScenes } from '../services/trik/xp'
@@ -622,6 +624,8 @@ app.get('/threads', {
     })
     if (ogPost.report) void fileAutoReport({ targetType: 'post', targetId: post.id, ruleName: ogPost.report.rule_name, excerpt: ogPost.report.excerpt })
     bumpThreadsCache()
+    // L'auteur d'une fiche création répond dans son sujet lié : la fiche remonte (lot C2a-2, 24 h au plus une fois ; ne lève jamais)
+    void advanceOnAuthorPost(resolvedThreadId, userId)
     // Réputation : répondre = +2
     await awardPoints(userId, REPUTATION.REPLY)
     // Module RPG (trik, Fase 2) : resposta a um tópico elegível pode gerar
@@ -723,6 +727,7 @@ app.get('/threads', {
     if (!isAuthor && !modAccess) {
       return reply.code(403).send({ error: 'Forbidden', code: 'FORBIDDEN' })
     }
+    if (!isAuthor && modAccess && await teamCharterBlocks(userId)) return reply.code(403).send(TEAM_UNSIGNED)
 
     // Rehost les <img> externes avant sanitize (cf POST /threads).
     const rehostEdit = await rehostExternalImages(content)
@@ -803,6 +808,7 @@ app.get('/threads', {
     if (!isAuthor && !modAccess) {
       return reply.code(403).send({ error: 'Forbidden', code: 'FORBIDDEN' })
     }
+    if (!isAuthor && modAccess && await teamCharterBlocks(userId)) return reply.code(403).send(TEAM_UNSIGNED)
 
     // Fantôme (D53) : l'auteur efface lui-même, dans les 10 minutes, une réponse qui
     // mentionnait quelqu'un. AVANT l'effacement : ses notifications partiraient avec elle.
@@ -861,9 +867,12 @@ app.get('/threads', {
     if (!isAuthor && !modAccess) {
       return reply.code(403).send({ error: 'Forbidden', code: 'FORBIDDEN' })
     }
+    if (!isAuthor && modAccess && await teamCharterBlocks(userId)) return reply.code(403).send(TEAM_UNSIGNED)
 
     // Authors without mod rights can only edit the title
     if (isAuthor && !modAccess) {
+      // La charte des membres (lot 7) : pas de modification avant de l'avoir signée
+      if (!(await charterGate(userId)).allow) return reply.code(403).send(charterRefusal)
       const cleanTitle = body.title ? stripTitleTags(body.title) : ''
       if (!cleanTitle) {
         return reply.code(403).send({ error: 'Authors can only edit the title', code: 'FORBIDDEN' })

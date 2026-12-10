@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { findPlaceChannel } from '$lib/eventPlace';
 	import { placeChips } from '$lib/actions/placeChips'
 	import { t, locale } from '$lib/i18n';
 	const tFn = $derived($t);
@@ -8,10 +9,29 @@
 	import { viewerZone, showZone, zoneNote, organizerTime } from '$lib/eventTime';
 	import { page } from '$app/state';
 	import { jsonLdScript, absoluteUrl, plainText } from '$lib/jsonLd';
+	import { previewMentions } from '$lib/mentions';
+	import EventVisual from '$lib/components/EventVisual.svelte';
+	import { onMount } from 'svelte';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
 
+	// « Prévenir les inscrits » (SPECS/NODYX_MENTIONS_CDC.md §10, D64) : seulement pour
+	// qui en a le droit (D61, le cœur le dit) et s'il y a quelqu'un à prévenir. Le bouton
+	// ouvre le salon choisi avec la mention déjà écrite : rien n'est envoyé sans la personne.
+	let notifyCount = $state(0);
+	const textChannels = $derived(((page.data as any)?.channels ?? []).filter((c: any) => c.type === 'text'));
+	let notifyChannel = $state('');
+	onMount(async () => {
+		if (!data.token) return;
+		const p = await previewMentions(['g:event:' + data.event.id], data.token);
+		const g = p?.groups.find(x => x.key === 'event:' + data.event.id);
+		if (g && !g.forbidden) notifyCount = g.count;
+	});
+	$effect(() => { if (!notifyChannel && textChannels.length) notifyChannel = textChannels[0].id; });
+
 	const ev  = $derived(data.event);
+	// Le jeu de l'événement, ou son icône (D66)
+	const hasLook = $derived(!!(ev.game_cover || ev.icon));
 
 	// ── Référencement ──
 	const seoImage = $derived(absoluteUrl(page.url.origin, ev.cover_url) ?? `${page.url.origin}/og-image.jpg`);
@@ -79,9 +99,13 @@
 		const d  = 0.015;
 		return `https://www.openstreetmap.org/export/embed.html?bbox=${lo-d},${la-d},${lo+d},${la+d}&layer=mapnik&marker=${la},${lo}`;
 	});
+	// Un lieu qui est une adresse web ou un salon de la communauté (« Salon vocal « Le comptoir » »)
+	// n'a rien à faire sur une carte : pas de recherche OpenStreetMap, et le salon devient un lien.
+	const isWebLocation = $derived(!!ev.location?.startsWith('http'));
+	const placeChannel = $derived.by(() => findPlaceChannel(ev.location, (page.data as any)?.channels ?? []));
 	const osmLinkUrl = $derived(() => {
 		if (!ev.location_lat || !ev.location_lng) {
-			if (!ev.location) return null;
+			if (!ev.location || isWebLocation || placeChannel) return null;
 			return `https://www.openstreetmap.org/search?query=${encodeURIComponent(ev.location)}`;
 		}
 		return `https://www.openstreetmap.org/?mlat=${ev.location_lat}&mlon=${ev.location_lng}&zoom=15`;
@@ -106,6 +130,10 @@
 	// « Je ne peux pas » étaient comptés et listés avec eux.
 	const coming = $derived((data.attendees ?? []).filter((a: any) => a.status === 'going' || a.status === 'maybe')
 		.sort((a: any, b: any) => (a.status === b.status ? 0 : a.status === 'going' ? -1 : 1)));
+	// Le compteur ne compte que ceux qui viennent : ceux qui hésitent ont leur propre ligne,
+	// sinon « Participants 3 » s'affichait au-dessus de 4 noms (vu au labo, 01/12).
+	const goingList = $derived(coming.filter((a: any) => a.status === 'going'));
+	const maybeList = $derived(coming.filter((a: any) => a.status === 'maybe'));
 </script>
 
 <svelte:head>
@@ -154,7 +182,13 @@
 					<span class="text-xs px-2.5 py-1 rounded-full bg-[var(--nx-surface-raised)]/80 text-[var(--nx-text)] border border-[var(--nx-border)]/50 font-medium backdrop-blur-sm">{tFn('event.badge_private')}</span>
 				{/if}
 			</div>
-			<h1 class="text-3xl font-bold text-white drop-shadow-lg {ev.is_cancelled ? 'line-through opacity-70' : ''}">{ev.title}</h1>
+			<div class="flex items-end gap-4">
+				{#if hasLook}<EventVisual look={ev} size="lg" shape={ev.game_cover ? 'jaq' : 'tile'} />{/if}
+				<div>
+					{#if ev.game_name}<p class="text-sm font-semibold text-white/85 drop-shadow">{ev.game_name}</p>{/if}
+					<h1 class="text-3xl font-bold text-white drop-shadow-lg {ev.is_cancelled ? 'line-through opacity-70' : ''}">{ev.title}</h1>
+				</div>
+			</div>
 		</div>
 
 		<a href="/calendar" class="absolute top-4 left-4 flex items-center gap-1.5 px-3 py-1.5 rounded-xl
@@ -172,6 +206,7 @@
 				<path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/>
 			</svg>
 		</a>
+		{#if hasLook}<EventVisual look={ev} size="xl" shape={ev.game_cover ? 'jaq' : 'tile'} />{/if}
 		<div>
 			<div class="flex items-center gap-2 mb-1 flex-wrap">
 				{#if ev.is_cancelled}
@@ -180,6 +215,7 @@
 					<span class="text-xs px-2 py-0.5 rounded-full bg-[color-mix(in_srgb,var(--nx-ok)_15%,transparent)] text-[var(--nx-ok)] border border-[color-mix(in_srgb,var(--nx-ok)_40%,transparent)] font-medium">{tFn('event.badge_upcoming')}</span>
 				{/if}
 			</div>
+			{#if ev.game_name}<p class="text-sm font-semibold text-[var(--nx-text-muted)]">{ev.game_name}</p>{/if}
 			<h1 class="text-2xl font-bold text-[var(--nx-text)] {ev.is_cancelled ? 'line-through opacity-60' : ''}">{ev.title}</h1>
 		</div>
 	</div>
@@ -245,14 +281,16 @@
 		{:else if ev.location}
 			<!-- Juste le texte du lieu sans carte -->
 			<div class="rounded-2xl border border-[var(--nx-border)] bg-[var(--nx-surface)]/50 px-5 py-4">
-				<h2 class="text-sm font-semibold text-[var(--nx-text-muted)] uppercase tracking-wider mb-3">Lieu</h2>
+				<h2 class="text-sm font-semibold text-[var(--nx-text-muted)] uppercase tracking-wider mb-3">{tFn('event.location_heading')}</h2>
 				<div class="flex items-start gap-3 text-sm text-[var(--nx-text)]">
 					<svg class="w-4 h-4 text-emerald-500 flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
 						<path stroke-linecap="round" stroke-linejoin="round" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/>
 						<path stroke-linecap="round" stroke-linejoin="round" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/>
 					</svg>
-					{#if ev.location.startsWith('http')}
+					{#if isWebLocation}
 						<a href={ev.location} target="_blank" rel="noopener" class="text-[var(--nx-ok)] hover:underline break-all">{ev.location}</a>
+					{:else if placeChannel}
+						<a href="/chat?channel={placeChannel.id}" class="text-[var(--nx-ok)] hover:underline">{ev.location}</a>
 					{:else}
 						<span>{ev.location}</span>
 					{/if}
@@ -272,27 +310,34 @@
 			<div class="rounded-2xl border border-[var(--nx-border)] bg-[var(--nx-surface)]/50 px-5 py-5">
 				<h2 class="text-sm font-semibold text-[var(--nx-text-muted)] uppercase tracking-wider mb-4">
 					{tFn('event.participants')}
-					<span class="ml-2 px-2 py-0.5 rounded-full bg-[var(--nx-surface-raised)] text-[var(--nx-text)] text-xs font-normal">{ev.going_count}</span>
+					<span class="ml-2 px-2 py-0.5 rounded-full bg-[var(--nx-surface-raised)] text-[var(--nx-text)] text-xs font-normal">{goingList.length}</span>
 				</h2>
-				<div class="flex flex-wrap gap-2">
-					{#each coming as a (a.id)}
-						<a href="/users/{a.username}"
-						   class="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[var(--nx-surface-raised)] border border-[var(--nx-border)]/50 hover:border-[var(--nx-border)] transition-colors"
-						   title={a.username + ': ' + (a.status === 'going' ? tFn('event.rsvp_going_short') : a.status === 'maybe' ? tFn('event.rsvp_maybe_short') : tFn('event.rsvp_absent_short'))}>
-							{#if a.avatar}
-								<img src={a.avatar} alt="" class="w-5 h-5 rounded-full object-cover"/>
-							{:else}
-								<div class="w-5 h-5 rounded-full bg-[var(--nx-border)] flex items-center justify-center text-[10px] text-[var(--nx-text-muted)] font-medium">
-									{a.username[0].toUpperCase()}
-								</div>
-							{/if}
-							<span class="text-xs text-[var(--nx-text)]">{a.username}</span>
-							{#if a.status === 'maybe'}
-								<span class="text-[10px] text-amber-500 font-bold">?</span>
-							{/if}
-						</a>
-					{/each}
-				</div>
+				{#snippet chips(list: any[])}
+					<div class="flex flex-wrap gap-2">
+						{#each list as a (a.id)}
+							<a href="/users/{a.username}"
+							   class="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[var(--nx-surface-raised)] border border-[var(--nx-border)]/50 hover:border-[var(--nx-border)] transition-colors"
+							   title={a.username + ': ' + (a.status === 'going' ? tFn('event.rsvp_going_short') : a.status === 'maybe' ? tFn('event.rsvp_maybe_short') : tFn('event.rsvp_absent_short'))}>
+								{#if a.avatar}
+									<img src={a.avatar} alt="" class="w-5 h-5 rounded-full object-cover"/>
+								{:else}
+									<div class="w-5 h-5 rounded-full bg-[var(--nx-border)] flex items-center justify-center text-[10px] text-[var(--nx-text-muted)] font-medium">
+										{a.username[0].toUpperCase()}
+									</div>
+								{/if}
+								<span class="text-xs text-[var(--nx-text)]">{a.username}</span>
+							</a>
+						{/each}
+					</div>
+				{/snippet}
+				{#if goingList.length}{@render chips(goingList)}{/if}
+				{#if maybeList.length}
+					<h3 class="text-xs font-semibold text-[var(--nx-text-muted)] {goingList.length ? 'mt-4' : ''} mb-2">
+						{tFn('event.rsvp_maybe')}
+						<span class="ml-1.5 px-2 py-0.5 rounded-full bg-[var(--nx-surface-raised)] text-[var(--nx-text)] font-normal">{maybeList.length}</span>
+					</h3>
+					{@render chips(maybeList)}
+				{/if}
 			</div>
 		{/if}
 	</div>
@@ -388,15 +433,8 @@
 			<div class="rounded-2xl border border-[var(--nx-border)] bg-[var(--nx-surface)]/60 px-5 py-4">
 				<h3 class="text-sm font-semibold text-[var(--nx-text)] mb-3">{tFn('event.my_rsvp')}</h3>
 
-				{#if me}
-					<div class="mb-3 px-3 py-2 rounded-xl border text-xs font-medium text-center
-					           {me === 'going' ? 'bg-[color-mix(in_srgb,var(--nx-ok)_12%,transparent)] border-[color-mix(in_srgb,var(--nx-ok)_40%,transparent)] text-[var(--nx-ok)]'
-					           : me === 'maybe' ? 'bg-[color-mix(in_srgb,var(--nx-warn)_12%,transparent)] border-[color-mix(in_srgb,var(--nx-warn)_40%,transparent)] text-[var(--nx-warn)]'
-					           : 'bg-[var(--nx-surface-raised)] border-[var(--nx-border)] text-[var(--nx-text-muted)]'}">
-						{me === 'going' ? '✓ ' + tFn('event.rsvp_going') : me === 'maybe' ? '? ' + tFn('event.rsvp_maybe') : '✗ ' + tFn('event.rsvp_cant')}
-					</div>
-				{/if}
-
+				<!-- La réponse se lit sur le bouton choisi (signe + couleur). Complet : plus de
+				     boutons, la réponse est alors rappelée ici, seule trace qu'il en reste. -->
 				{#if !isFull() || me === 'going'}
 					<div class="space-y-2">
 						{#each [['going',tFn('event.rsvp_going'),'bg-emerald-600 hover:bg-emerald-500'], ['maybe',tFn('event.rsvp_maybe'),'bg-amber-600/80 hover:bg-amber-500'], ['not_going',tFn('event.rsvp_cant'),'bg-gray-700 hover:bg-gray-600']] as [status, label, cls]}
@@ -405,12 +443,15 @@
 								<button type="submit"
 								        class="w-full py-2.5 rounded-xl text-xs font-medium transition-colors text-[var(--nx-text)]
 								               {me === status ? `${cls} ring-2 ring-white/20` : 'bg-[var(--nx-surface-raised)] hover:bg-[var(--nx-border)] border border-[var(--nx-border)]'}">
-									{label}
+									{me === status ? (status === 'going' ? '✓ ' : status === 'maybe' ? '? ' : '✗ ') : ''}{label}
 								</button>
 							</form>
 						{/each}
 					</div>
 				{:else}
+					{#if me}
+						<p class="text-xs font-medium text-center text-[var(--nx-text)]">{me === 'maybe' ? '? ' + tFn('event.rsvp_maybe') : '✗ ' + tFn('event.rsvp_cant')}</p>
+					{/if}
 					<p class="text-xs text-[var(--nx-bad)] text-center py-2">{tFn('event.full')}</p>
 				{/if}
 
@@ -421,6 +462,21 @@
 						</button>
 					</form>
 				{/if}
+			</div>
+		{/if}
+
+		<!-- Prévenir les inscrits (D64) -->
+		{#if notifyCount > 0 && textChannels.length}
+			<div class="rounded-2xl border border-[var(--nx-border)] bg-[var(--nx-surface)]/60 px-5 py-4">
+				<h3 class="text-sm font-semibold text-[var(--nx-text)] mb-1">{tFn('event.notify_title')}</h3>
+				<p class="text-xs text-[var(--nx-text-muted)] mb-3">{tFn('event.notify_hint')} <b class="text-[var(--nx-text)]">{tFn(new Intl.PluralRules($locale).select(notifyCount) === 'one' ? 'event.notify_count_one' : 'event.notify_count_other', { count: notifyCount })}</b></p>
+				<label class="block text-xs text-[var(--nx-text-muted)] mb-1" for="notify-channel">{tFn('event.notify_in')}</label>
+				<select id="notify-channel" bind:value={notifyChannel}
+					class="w-full mb-2 bg-[var(--nx-surface-raised)] border border-[var(--nx-border)] rounded-xl px-3 py-2 text-sm text-[var(--nx-text)]">
+					{#each textChannels as c, i (c.id ?? i)}<option value={c.id}># {c.name}</option>{/each}
+				</select>
+				<a href="/chat?channel={notifyChannel}&inscrits={ev.id}" data-notify-attendees
+					class="block w-full text-center py-2.5 rounded-xl text-xs font-semibold bg-[var(--nx-header-accent)] text-[var(--nx-on-accent)]">{tFn('event.notify_button')}</a>
 			</div>
 		{/if}
 

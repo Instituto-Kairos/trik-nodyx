@@ -488,7 +488,7 @@ export async function octoguardAdminPlugin(app: FastifyInstance) {
       if (!assess.valid) {
         return reply.code(400).send({
           error: assess.reason ?? 'pattern invalide',
-          code:  'PATTERN_REJECTED',
+          code:  assess.code ?? 'PATTERN_REJECTED',
           assessment: assess,
         })
       }
@@ -556,7 +556,7 @@ export async function octoguardAdminPlugin(app: FastifyInstance) {
         if (!assess.valid) {
           return reply.code(400).send({
             error: assess.reason ?? 'pattern invalide',
-            code:  'PATTERN_REJECTED',
+            code:  assess.code ?? 'PATTERN_REJECTED',
             assessment: assess,
           })
         }
@@ -1075,7 +1075,10 @@ export async function octoguardAdminPlugin(app: FastifyInstance) {
   app.get('/held/:id/context', { preHandler: [rateLimit] }, async (request, reply) => {
     const { id } = request.params as { id: string }
     if (!/^[0-9a-f-]{36}$/i.test(id)) return reply.code(400).send({ error: 'Invalid id', code: 'INVALID_REQUEST' })
-    const ctx = await heldContext(id)
+    // Fenêtre du fil : « Afficher plus anciens / plus récents » (bornée à 30 de chaque côté par heldContext)
+    const q = request.query as { before?: string; after?: string }
+    const num = (v?: string) => (v !== undefined && /^\d{1,3}$/.test(v) ? Number(v) : undefined)
+    const ctx = await heldContext(id, { before: num(q.before), after: num(q.after) })
     if (!ctx) return reply.code(404).send({ error: 'Not found', code: 'NOT_FOUND' })
     return reply.send({ context: ctx })
   })
@@ -1140,6 +1143,11 @@ export async function octoguardAdminPlugin(app: FastifyInstance) {
     const { rows } = await db.query(
       `SELECT r.*, u.username AS reporter_username,
               a.username AS target_author_username,
+              -- Déjà banni ? (20/11 : la file ne le disait pas, l'équipe croyait devoir re-sanctionner)
+              (SELECT json_build_object('reason', cb.reason, 'banned_at', cb.banned_at, 'expires_at', cb.expires_at, 'by', bu.username)
+                 FROM community_bans cb LEFT JOIN users bu ON bu.id = cb.banned_by
+                WHERE cb.user_id = r.target_author_id AND (cb.expires_at IS NULL OR cb.expires_at > NOW())
+                ORDER BY cb.banned_at DESC LIMIT 1) AS target_author_ban,
               cm.role    AS target_author_role,
               c.username AS claimed_by_username,
               v.username AS reviewed_by_username

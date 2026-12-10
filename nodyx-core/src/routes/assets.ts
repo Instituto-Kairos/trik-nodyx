@@ -104,6 +104,11 @@ const RenameBody = z.object({
 const TypeBody = z.object({
   asset_type: z.enum(IMAGE_CATEGORIES),
 })
+// Un identifiant qui n'en a pas la forme (un nom de fichier, « delire.jpeg ») partait tel quel
+// à PostgreSQL, qui le refuse (22P02) : 500 au lieu de 404. Vu en prod le 02/12 : 117 réponses
+// 500 en une journée, la page /library/<nom de fichier> ouverte par des robots.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const ASSET_NOT_FOUND = { error: 'Asset introuvable.', code: 'ASSET_NOT_FOUND' }
 
 export default async function assetRoutes(app: FastifyInstance) {
 
@@ -227,6 +232,7 @@ export default async function assetRoutes(app: FastifyInstance) {
 
   // ── GET /api/v1/assets/:id — Get asset metadata ────────────────────────────
   app.get<{ Params: { id: string } }>('/:id', { preHandler: [rateLimit, optionalAuth] }, async (req, reply) => {
+    if (!UUID_RE.test(req.params.id)) return reply.code(404).send(ASSET_NOT_FOUND)
     const asset = await getAssetMeta(req.params.id)
     if (asset) return reply.send({ asset })
 
@@ -249,6 +255,7 @@ export default async function assetRoutes(app: FastifyInstance) {
   app.delete<{ Params: { id: string } }>('/:id', {
     preHandler: [rateLimit, requireAuth],
   }, async (req, reply) => {
+    if (!UUID_RE.test(req.params.id)) return reply.code(404).send(ASSET_NOT_FOUND)
     const deleted = await deleteAsset(req.params.id, req.user!.userId)
     if (!deleted) return reply.code(404).send({ error: 'Asset introuvable ou non autorisé.' })
     return reply.send({ ok: true })
@@ -256,6 +263,7 @@ export default async function assetRoutes(app: FastifyInstance) {
 
   // ── GET /api/v1/assets/user/:userId — List a user's assets ────────────────
   app.get<{ Params: { userId: string } }>('/user/:userId', async (req, reply) => {
+    if (!UUID_RE.test(req.params.userId)) return reply.send({ assets: [] })
     const assets = await listUserAssets(req.params.userId)
     return reply.send({ assets })
   })
@@ -283,6 +291,7 @@ export default async function assetRoutes(app: FastifyInstance) {
   app.delete<{ Params: { id: string } }>('/:id/force', {
     preHandler: [adminOnly],
   }, async (req, reply) => {
+    if (!UUID_RE.test(req.params.id)) return reply.code(404).send(ASSET_NOT_FOUND)
     const { rows } = await db.query<{ file_path: string; thumbnail_path: string | null }>(
       `DELETE FROM community_assets WHERE id = $1 RETURNING file_path, thumbnail_path`,
       [req.params.id]
@@ -344,6 +353,7 @@ export default async function assetRoutes(app: FastifyInstance) {
   app.patch<{ Params: { id: string } }>('/:id/ban', {
     preHandler: [adminOnly],
   }, async (req, reply) => {
+    if (!UUID_RE.test(req.params.id)) return reply.code(404).send(ASSET_NOT_FOUND)
     const { rows } = await db.query<{ is_banned: boolean }>(
       `UPDATE community_assets SET is_banned = NOT is_banned WHERE id = $1 RETURNING is_banned`,
       [req.params.id]

@@ -1,10 +1,11 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { randomBytes } from 'crypto';
-import sanitizeHtml from 'sanitize-html';
 import { db, redis } from '../config/database';
 import { getClientIp, estPubliquementRoutable } from '../utils/clientIp'
 import { isReservedSlug } from '../utils/reservedSlugs'
+import { estTrompeur } from '../utils/nomsTrompeurs'
 import { resolveSsrfSafe } from '../utils/ssrfGuard'
+import { htmlVersTexte } from '../utils/texteBrut'
 
 // Strict rate-limit for public search endpoint (30 req/min per IP)
 async function searchRateLimit(request: FastifyRequest, reply: FastifyReply): Promise<void> {
@@ -17,6 +18,13 @@ async function searchRateLimit(request: FastifyRequest, reply: FastifyReply): Pr
     return reply.code(429).send({ error: 'Too many requests', code: 'RATE_LIMITED' });
   }
 }
+
+// Nouvelles inscriptions à l'annuaire par adresse et par jour. Une vraie
+// installation en fait une ; 3 laissent de la marge pour les essais.
+const REGISTER_PER_DAY = 3;
+
+// Taille maximale de chaque liste de /search/inventory (sujets, événements).
+const INVENTORY_MAX = 10_000;
 
 const CF_BASE = 'https://api.cloudflare.com/client/v4';
 
@@ -151,12 +159,19 @@ export default async function directoryRoutes(app: FastifyInstance) {
   // slug sans recompiler, et le frontend appelait le domaine d'une AUTRE
   // communauté. Ne révèle rien de plus que POST /register (409) : ni statut,
   // ni url, ni nom. Mêmes règles de format et de réservation que /register.
-  app.get<{ Params: { slug: string } }>('/directory/check/:slug', { preHandler: [searchRateLimit] }, async (req, reply) => {
+  app.get<{ Params: { slug: string }; Querystring: { name?: string } }>('/directory/check/:slug', { preHandler: [searchRateLimit] }, async (req, reply) => {
     const slug = String(req.params.slug ?? '');
+    // Le nom aussi (facultatif) : l'installeur l'apprend ici, avant de compiler,
+    // plutôt qu'au refus de l'inscription finale.
+    if (estTrompeur(typeof req.query.name === 'string' ? req.query.name : '')) {
+      return reply.send({ slug, available: false, reason: 'misleading_name' });
+    }
     if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(slug)) {
       return reply.send({ slug, available: false, reason: 'invalid' });
     }
-    if (isReservedSlug(slug)) {
+    // Un slug trompeur (nodyx-support…) répond « reserved » : l'installeur
+    // connaît déjà cette raison et demande un autre nom.
+    if (isReservedSlug(slug) || estTrompeur(slug)) {
       return reply.send({ slug, available: false, reason: 'reserved' });
     }
     const existing = await db.query('SELECT id FROM directory_instances WHERE slug = $1', [slug]);
@@ -196,6 +211,16 @@ export default async function directoryRoutes(app: FastifyInstance) {
       });
     }
 
+    // Un nom qui se fait passer pour Nodyx ou son équipe (« Nodyx Support »,
+    // nodyx-login…) tromperait les visiteurs de l'annuaire public.
+    if (estTrompeur(slug) || estTrompeur(name)) {
+      return reply.status(400).send({
+        error: 'This name looks like an official Nodyx service',
+        code: 'NAME_MISLEADING',
+        hint: 'Choisis un autre nom : il ne doit contenir ni « nodyx » ni un mot comme admin, support ou login.',
+      });
+    }
+
     try {
       const parsed = new URL(url);
       if (parsed.protocol !== 'https:') {
@@ -217,16 +242,38 @@ export default async function directoryRoutes(app: FastifyInstance) {
       return reply.status(409).send({ error: 'Slug already taken' });
     }
 
+    // Au plus REGISTER_PER_DAY nouvelles communautés par adresse et par jour.
+    // Compté juste avant l'écriture : une réinstallation (409) ou une erreur
+    // de saisie ne consomme rien.
+    const cleLimite = `rate:dir-register:${getClientIp(req)}`;
+    const inscrites = await redis.incr(cleLimite);
+    if (inscrites === 1) await redis.expire(cleLimite, 24 * 3600);
+    if (inscrites > REGISTER_PER_DAY) {
+      const ttl = await redis.ttl(cleLimite);
+      reply.header('Retry-After', String(ttl > 0 ? ttl : 24 * 3600));
+      return reply.status(429).send({
+        error: 'Too many registrations from this address today',
+        code: 'REGISTER_LIMIT',
+        hint: 'Trop d\'inscriptions depuis cette adresse aujourd\'hui : réessaie demain.',
+      });
+    }
+
     const token = randomBytes(32).toString('hex');
     const subdomain = `${slug}.nodyx.org`;
 
-    const result = await db.query(
-      `INSERT INTO directory_instances
-         (slug, name, description, url, language, country, theme, version, token, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending')
-       RETURNING id, slug, name, url, status, registered_at`,
-      [slug, name, description ?? '', url, language, country ?? '', theme ?? '', version ?? '', token]
-    );
+    let result;
+    try {
+      result = await db.query(
+        `INSERT INTO directory_instances
+           (slug, name, description, url, language, country, theme, version, token, status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending')
+         RETURNING id, slug, name, url, status, registered_at`,
+        [slug, name, description ?? '', url, language, country ?? '', theme ?? '', version ?? '', token]
+      );
+    } catch (err) {
+      await redis.decr(cleLimite).catch(() => {}); // rien n'a été inscrit
+      throw err;
+    }
 
     const instance = result.rows[0];
 
@@ -510,6 +557,51 @@ export default async function directoryRoutes(app: FastifyInstance) {
 
   // ── Global Search (SPEC 010) ──────────────────────────────────────────────
 
+  // POST /api/directory/search/inventory — ce qu'une instance partage ENCORE
+  //
+  // Avant le 04/12/2026, rien ne retirait un contenu du réseau : un sujet ou
+  // un événement supprimé (ou retiré de la mise en avant) restait affiché dans
+  // Découvrir pour toujours (spam déjà supprimé chez lui, sujets de test).
+  // L'instance envoie la liste complète de ce qu'elle partage ; l'annuaire
+  // retire de CETTE instance (jeton) tout ce qui n'y est plus. Ainsi la façon
+  // dont le contenu a disparu (suppression, catégorie, compte fermé…) ne
+  // compte pas.
+  app.post<{ Body: { token?: string; threads?: unknown; events?: unknown } }>(
+    '/directory/search/inventory',
+    async (req, reply) => {
+      const { token, threads, events } = req.body ?? {};
+      if (!token) return reply.status(400).send({ error: 'token required', code: 'TOKEN_REQUIRED' });
+
+      // Les deux listes sont obligatoires : une liste absente ne doit JAMAIS
+      // être lue comme « plus rien », ce qui viderait l'instance du réseau.
+      const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const valide = (l: unknown): l is string[] =>
+        Array.isArray(l) && l.length <= INVENTORY_MAX && l.every((id) => typeof id === 'string' && UUID_RE.test(id));
+      if (!valide(threads) || !valide(events)) {
+        return reply.status(400).send({ error: 'threads and events must be lists of ids', code: 'INVENTORY_INVALID' });
+      }
+
+      const instance = await db.query(
+        `SELECT slug FROM directory_instances WHERE token = $1 AND status = 'active' LIMIT 1`,
+        [token]
+      );
+      if (!instance.rows[0]) return reply.status(403).send({ error: 'invalid token', code: 'TOKEN_INVALID' });
+      const slug = instance.rows[0].slug;
+
+      let retires = 0;
+      for (const [type, ids] of [['thread', threads], ['event', events]] as const) {
+        const { rowCount } = await db.query(
+          `DELETE FROM network_index
+            WHERE instance_slug = $1 AND content_type = $2
+              AND NOT (content_id = ANY($3::uuid[]))`,
+          [slug, type, ids]
+        );
+        retires += rowCount ?? 0;
+      }
+      return reply.send({ ok: true, removed: retires });
+    }
+  );
+
   // POST /api/directory/search/announce — instances push their public threads
   app.post<{ Body: { token: string; threads: any[] } }>(
     '/directory/search/announce',
@@ -532,8 +624,12 @@ export default async function directoryRoutes(app: FastifyInstance) {
       let indexed = 0;
       for (const t of threads) {
         if (!t.thread_id || !t.title) continue;
-        const excerpt  = String(t.excerpt  ?? '').slice(0, 300);
-        const tags     = Array.isArray(t.tags) ? t.tags.map(String) : [];
+        // Du TEXTE (htmlVersTexte), comme /gossip/receive : avant, le titre et
+        // l'extrait étaient rangés tels quels, HTML compris.
+        const title    = htmlVersTexte(t.title, 200);
+        if (!title) continue; // un titre fait uniquement de HTML
+        const excerpt  = htmlVersTexte(t.excerpt, 300);
+        const tags     = Array.isArray(t.tags) ? t.tags.slice(0, 20).map((tag: unknown) => htmlVersTexte(String(tag), 50)) : [];
         const replies  = parseInt(t.reply_count ?? '0', 10) || 0;
 
         await db.query(
@@ -556,7 +652,7 @@ export default async function directoryRoutes(app: FastifyInstance) {
              updated_at    = NOW(),
              search_vector = EXCLUDED.search_vector`,
           [instanceSlug, instanceUrl, t.thread_id, t.thread_slug ?? null,
-           t.category_id ?? null, t.category_slug ?? null, t.title, excerpt, tags, replies]
+           t.category_id ?? null, t.category_slug ?? null, title, excerpt, tags, replies]
         );
         indexed++;
       }
@@ -608,11 +704,12 @@ export default async function directoryRoutes(app: FastifyInstance) {
         // Validate UUID format — PostgreSQL would throw otherwise, causing unhandled errors
         if (!UUID_RE.test(String(t.thread_id))) continue;
         if (t.category_id && !UUID_RE.test(String(t.category_id))) continue;
-        // Sanitize : texte brut uniquement (strip HTML)
-        const title   = sanitizeHtml(String(t.title), { allowedTags: [], allowedAttributes: {} }).slice(0, 200);
-        const excerpt = sanitizeHtml(String(t.excerpt ?? ''), { allowedTags: [], allowedAttributes: {} }).slice(0, 300);
+        // Texte brut uniquement : sans HTML, et sans « &amp; » à la place de « & ».
+        const title   = htmlVersTexte(String(t.title), 200);
+        if (!title) continue; // un titre fait uniquement de HTML
+        const excerpt = htmlVersTexte(t.excerpt, 300);
         const tags    = Array.isArray(t.tags)
-          ? t.tags.slice(0, 20).map((tag: unknown) => String(tag).slice(0, 50))
+          ? t.tags.slice(0, 20).map((tag: unknown) => htmlVersTexte(String(tag), 50))
           : [];
         const replies = parseInt(t.reply_count ?? '0', 10) || 0;
 
@@ -645,9 +742,10 @@ export default async function directoryRoutes(app: FastifyInstance) {
       for (const e of events) {
         if (!e.event_id || !e.title || !e.starts_at) continue;
         if (!UUID_RE.test(String(e.event_id))) continue;
-        const title   = sanitizeHtml(String(e.title), { allowedTags: [], allowedAttributes: {} }).slice(0, 200);
-        const excerpt = sanitizeHtml(String(e.description ?? ''), { allowedTags: [], allowedAttributes: {} }).slice(0, 300);
-        const tags    = Array.isArray(e.tags) ? e.tags.map((tag: unknown) => sanitizeHtml(String(tag), { allowedTags: [], allowedAttributes: {} }).slice(0, 50)) : [];
+        const title   = htmlVersTexte(String(e.title), 200);
+        if (!title) continue; // un titre fait uniquement de HTML
+        const excerpt = htmlVersTexte(e.description, 300);
+        const tags    = Array.isArray(e.tags) ? e.tags.slice(0, 20).map((tag: unknown) => htmlVersTexte(String(tag), 50)) : [];
 
         await db.query(
           `INSERT INTO network_index
@@ -728,14 +826,21 @@ export default async function directoryRoutes(app: FastifyInstance) {
   )
 
   // GET /api/directory/blocklist — public feed of confirmed malicious IPs
-  // Threshold: reported by ≥2 distinct instances OR ≥3 honeypot hits (last 30 days)
+  // Seuls comptent les signalements des instances « de confiance » (marquées à
+  // la main dans Olympus) : l'inscription à l'annuaire est ouverte à tous, une
+  // instance inconnue ne peut donc faire bloquer personne. Seuil (30 jours) :
+  // 2 instances de confiance distinctes, ou 3 signalements de confiance.
+  // host() et pas ::text : ::text écrit « 1.2.3.4/32 », que les instances ne
+  // retrouvaient jamais en comparant avec l'adresse du visiteur (« 1.2.3.4 »).
   app.get('/directory/blocklist', async (_req, reply) => {
     const { rows } = await db.query(
-      `SELECT ip::text
-       FROM reported_ips
-       WHERE reported_at > NOW() - INTERVAL '30 days'
-       GROUP BY ip
-       HAVING COUNT(DISTINCT instance_slug) >= 2
+      `SELECT host(r.ip) AS ip
+       FROM reported_ips r
+       JOIN directory_instances d
+         ON d.slug = r.instance_slug AND d.trusted AND d.status = 'active'
+       WHERE r.reported_at > NOW() - INTERVAL '30 days'
+       GROUP BY r.ip
+       HAVING COUNT(DISTINCT r.instance_slug) >= 2
            OR COUNT(*) >= 3`
     )
     return reply.send({ ips: rows.map(r => r.ip), count: rows.length })

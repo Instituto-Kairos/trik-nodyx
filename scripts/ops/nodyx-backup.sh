@@ -50,7 +50,8 @@ INSTANCES=(
   "nodyx.org:nexus:/var/www/nexus"
   "sleemstudio:sleemstudio:/opt/sleemstudio"
   "demo:demo:/opt/demo"
-  "vieuxlooters:vieuxlooters:/opt/vieuxlooters"
+  "polygone:polygone:/opt/polygone"
+  "wildlands:wildlands:/opt/wildlands"
 )
 
 # Bases SQLite des satellites, hors du modèle une-instance-un-PostgreSQL.

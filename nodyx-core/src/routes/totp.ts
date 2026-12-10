@@ -5,6 +5,8 @@ import crypto from 'crypto'
 import { db, redis } from '../config/database.js'
 import { requireAuth } from '../middleware/auth.js'
 import { rateLimit } from '../middleware/rateLimit.js'
+import { openSession } from '../services/sessions.js'
+import { closingOf, closingResponse } from '../services/accountClosure.js'
 
 // ── Config TOTP ───────────────────────────────────────────────────────────────
 
@@ -157,8 +159,16 @@ export default async function totpRoutes(fastify: FastifyInstance) {
       return reply.code(401).send({ error: 'Code incorrect.', code: 'INVALID_TOTP' })
     }
 
-    // Code valide — supprime la session pending, retourne le vrai token JWT
+    // Code valide : supprime l'attente, OUVRE la session, rend le jeton. Avant le 02/12, le
+    // jeton était rendu sans session : requireAuth répondait 401 juste après (connexion 2FA
+    // impossible, en plus du champ du code bloqué côté page).
     await redis.del(`totp_pending:${totp_pending}`)
+
+    // Compte fermé (lot B) : identité prouvée, pas de session ; on propose de le garder
+    const closing = await closingOf(userId)
+    if (closing) return reply.code(409).send(await closingResponse(userId, closing))
+
+    await openSession(userId, token)
 
     return reply.send({ token })
   })
@@ -176,4 +186,4 @@ export default async function totpRoutes(fastify: FastifyInstance) {
 
 // ── Helpers exportés pour auth.ts ─────────────────────────────────────────────
 
-export { getUserTotp, TOTP_PENDING_TTL }
+export { getUserTotp, verifyTotp, TOTP_PENDING_TTL }

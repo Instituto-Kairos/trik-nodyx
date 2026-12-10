@@ -75,7 +75,26 @@ export async function adminOnly(request: FastifyRequest, reply: FastifyReply): P
   if (!rows[0] || !['owner', 'admin'].includes(rows[0].role)) {
     return reply.code(403).send({ error: 'Admin access required', code: 'FORBIDDEN' })
   }
+  // La charte de l'équipe (lot 7e) : un admin qui ne l'a pas signée attend (pas le propriétaire)
+  const { teamCharterBlocks, TEAM_UNSIGNED } = await import('../services/charter')
+  if (await teamCharterBlocks(payload.userId)) return reply.code(403).send(TEAM_UNSIGNED)
 
   request.user = payload
   redis.setex(`heartbeat:${payload.userId}`, 900, '1').catch(() => {})
+}
+
+// Réservé à la propriétaire de l'instance (pas aux admins) : ce qui installe du
+// code exécuté chez tous les visiteurs (widgets). Même chaîne qu'adminOnly
+// (session, charte de l'équipe), puis le rôle doit être exactement « owner ».
+export async function ownerOnly(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | void> {
+  await adminOnly(request, reply)
+  if (reply.sent) return reply
+  const communityId = await getInstanceCommunityId()
+  const { rows } = await db.query(
+    `SELECT role FROM community_members WHERE community_id = $1 AND user_id = $2`,
+    [communityId, request.user!.userId]
+  )
+  if (rows[0]?.role !== 'owner') {
+    return reply.code(403).send({ error: 'Owner access required', code: 'OWNER_ONLY' })
+  }
 }

@@ -9,6 +9,9 @@
 	import ExtensionSurface from '$lib/components/ExtensionSurface.svelte'
 	import { extensionIndex, type PublicExtension } from './extensionCatalog'
 	import { t as i18n } from '$lib/i18n'   // `t` est déjà utilisé pour le thème
+	import type { Snippet } from 'svelte'
+	import { blockAnchors } from '$lib/homepage/blockAnchors'
+	import { columnsForMember } from '$lib/homepage/visitorOnly'
 
 	const tFn = $derived($i18n)
 
@@ -33,6 +36,11 @@
 		selectedColKey?:   string | null  // 'rowId:colId'
 		/** Palette de l'ambiance (sombre), utilisée si le thème « suit l'ambiance ». */
 		ambiance?:         AmbiancePalette | null
+		/** Nouvel éditeur (lot L1a) : l'habillage d'un bloc (contour, nom, outils), posé par
+		 *  l'éditeur sur chaque colonne. La page s'affiche sinon comme pour les visiteurs. */
+		blockChrome?:      Snippet<[GridColumn]>
+		/** Nouvel éditeur (lot L1b) : posé sous chaque rangée sauf la dernière (« Ajouter un bloc ici »). */
+		betweenRows?:      Snippet<[GridRow]>
 	}
 
 	let {
@@ -52,6 +60,8 @@
 		dragOverRowId = null,
 		selectedColKey = null,
 		ambiance = null,
+		blockChrome,
+		betweenRows,
 	}: Props = $props()
 
 	// « Suivre l'ambiance » : TOUTE la palette (accent, textes, cartes,
@@ -61,6 +71,15 @@
 	const t = $derived.by(() => {
 		const base = { ...DEFAULT_THEME, ...theme } as GridTheme
 		if (!base.follow_ambiance || !ambiance) return base
+		// Ambiance v2 : la base de design donne aussi la police, l'arrondi et la
+		// bordure ; cartes à plat (bordure, pas d'ombre), comme les planches.
+		if (ambiance.design) return {
+			...base,
+			primary: ambiance.accent, accent: ambiance.accent, link_color: ambiance.accent,
+			text_primary: ambiance.text, text_secondary: ambiance.muted,
+			card_bg: ambiance.card, border_color: ambiance.border, bg: 'transparent',
+			font_family: 'var(--nx-font)', border_radius: 'var(--nx-r-panneau)', border_width: 'var(--nx-bord)', shadow: 'none',
+		}
 		return {
 			...base,
 			primary: ambiance.accent, accent: ambiance.accent, link_color: ambiance.accent,
@@ -73,15 +92,16 @@
 	provideFollowAmbiance(() => !!t.follow_ambiance && !!ambiance)
 
 	// ── CSS custom properties thème ──────────────────────────────────────────
+	const design = $derived(!!t.follow_ambiance && !!ambiance?.design)
 	const cssVars = $derived([
 		`--np: ${t.primary}`,
 		`--na: ${t.accent}`,
 		// Triplets RGB pour les widgets natifs qui composent des rgb(var(--x) / alpha)
 		// (glows, dégradés translucides) — même technique que --nx-*-rgb dans app.css.
-		`--np-rgb: ${hexToRgbTriplet(t.primary)}`,
-		`--na-rgb: ${hexToRgbTriplet(t.accent)}`,
+		`--np-rgb: ${design ? 'var(--nx-header-accent-rgb)' : hexToRgbTriplet(t.primary)}`,
+		`--na-rgb: ${design ? 'var(--nx-header-accent-rgb)' : hexToRgbTriplet(t.accent)}`,
 		`--nl: ${t.link_color}`,
-		`--nl-rgb: ${hexToRgbTriplet(t.link_color)}`,
+		`--nl-rgb: ${design ? 'var(--nx-header-accent-rgb)' : hexToRgbTriplet(t.link_color)}`,
 		`--nb: ${t.bg}`,
 		`--nc: ${t.card_bg}`,
 		`--nborder: ${t.border_color}`,
@@ -94,6 +114,16 @@
 		`--ntm: ${t.text_secondary}`,
 		`--nsh: ${t.shadow}`,
 	].join('; '))
+
+	// ── Fond d'une section (base de design v2) ─────────────────────────────
+	// Un bloc seul dans sa rangée peut avoir un fond clair ou sombre : il s'applique à toute
+	// la rangée, d'un bord à l'autre. Seulement quand la grille suit la base de design.
+	function rowFondClass(row: GridRow): string {
+		if (!design) return ''
+		const ws = columnsFor(row).filter(c => c.widget)
+		const f = ws.length === 1 ? ws[0].fond : undefined
+		return f === 'sombre' ? 'gr-row--fond gr-row--fond-sombre nx-band-dark' : f === 'clair' ? 'gr-row--fond gr-row--fond-clair' : ''
+	}
 
 	// ── Helpers span responsive ──────────────────────────────────────────────
 	function colSpanMd(col: GridColumn): number {
@@ -120,14 +150,24 @@
 	function colKey(row: GridRow, col: GridColumn) {
 		return `${row.id}:${col.id}`
 	}
+
+	// Un membre connecté ne voit pas les blocs faits pour les visiteurs (« Rejoins la
+	// communauté ») ; l'éditeur, lui, montre toujours tous les blocs.
+	function columnsFor(row: GridRow): GridColumn[] {
+		if (editMode || blockChrome || !user) return row.columns
+		return columnsForMember(row.columns)
+	}
+
+	// L'ancre de chaque bloc (/#vitrine) : même calcul que l'éditeur, qui l'affiche
+	const anchors = $derived(blockAnchors((layout?.rows ?? []).flatMap(r => r.columns ?? [])))
 </script>
 
 <!-- Injecter les CSS vars thème sur le conteneur racine -->
-<div class="gr-root" style="{cssVars}; background: var(--nb); font-family: var(--nfont); font-size: var(--nfs); color: var(--nt)">
-	{#each layout.rows as row (row.id)}
+<div class="gr-root" class:gr-design={design && !editMode} style="{cssVars}; background: var(--nb); font-family: var(--nfont); font-size: var(--nfs); color: var(--nt)">
+	{#each layout.rows as row, rowIdx (row.id)}
 		<!-- ── ROW ─────────────────────────────────────────────────────────── -->
 		<div
-			class="gr-row"
+			class="gr-row {rowFondClass(row)}"
 			class:gr-row--edit={editMode}
 			class:gr-row--dragover={dragOverRowId === row.id}
 			style="
@@ -153,7 +193,7 @@
 				</div>
 			{/if}
 
-			{#each row.columns as col, colIdx (col.id)}
+			{#each columnsFor(row) as col, colIdx (col.id)}
 				{@const plugin  = col.widget ? getPlugin(col.widget) : null}
 				{@const dynamic = col.widget ? getDynamic(col.widget) : null}
 				{@const ext     = col.widget ? getExtension(col.widget) : null}
@@ -167,6 +207,10 @@
 					class:gr-col--selected={isSelected}
 					class:hide-mobile={col.hide_mobile}
 					class:hide-tablet={col.hide_tablet}
+					class:gr-col--chrome={!!blockChrome}
+					class:gr-col--hidden={!!blockChrome && col.hidden}
+					data-block={blockChrome ? col.id : undefined}
+					id={!editMode && !col.hidden ? anchors[col.id] : undefined}
 					style="
 						--col-span: {col.span};
 						--col-span-md: {colSpanMd(col)};
@@ -175,7 +219,9 @@
 					onclick={() => editMode && col.widget && onColClick?.(row.id, col.id)}
 					role={editMode && col.widget ? 'button' : undefined}
 				>
-					{#if plugin}
+					{#if col.hidden && !blockChrome}
+						<!-- Masqué par l'éditeur : rien pour les visiteurs, la place reste -->
+					{:else if plugin}
 						<plugin.component
 							config={col.config}
 							{instance}
@@ -212,6 +258,8 @@
 						</button>
 					{/if}
 
+					{#if blockChrome}{@render blockChrome(col)}{/if}
+
 					{#if editMode && col.widget}
 						<!-- Badge edit/supprimer sur le widget -->
 						<div class="gr-col-overlay">
@@ -231,6 +279,7 @@
 					{/if}
 				</div>
 			{/each}
+			{#if betweenRows && rowIdx < layout.rows.length - 1}{@render betweenRows(row)}{/if}
 		</div>
 	{/each}
 </div>
@@ -333,6 +382,8 @@
 	/* ── Column ────────────────────────────────────────────────────────────── */
 	.gr-col {
 		grid-column: span var(--col-span);
+		/* Un lien vers l'ancre du bloc (/#vitrine) ne le cache pas sous la barre du haut */
+		scroll-margin-top: 72px;
 		min-width: 0;
 		overflow: hidden;
 		position: relative;
@@ -365,8 +416,7 @@
 	.gr-col-overlay {
 		position: absolute;
 		inset: 0;
-		background: rgba(5,5,10,.6);
-		backdrop-filter: blur(2px);
+		background: rgba(5,5,10,.72);
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -478,4 +528,21 @@
 		padding-left:  max(0px, env(safe-area-inset-left));
 		padding-right: max(0px, env(safe-area-inset-right));
 	}
+	/* Base de design v2 : une même marge latérale pour toutes les lignes (les blocs
+	   s'alignent sur un seul bord), 32 px au bureau, 16 px au téléphone. */
+	.gr-design .gr-row { padding-left: 32px; padding-right: 32px; }
+	@media (max-width: 860px) { .gr-design .gr-row { padding-left: 16px; padding-right: 16px; } }
+	/* Nouvel éditeur : l'habillage se pose sur la colonne ; un bloc masqué reste visible
+	   pour l'admin, estompé. */
+	.gr-col--chrome { position: relative; min-height: 56px; }
+	.gr-col--hidden > :global(:not(.gr-chrome)) { opacity: .35; }
+	/* Section au fond clair ou sombre : la palette de la section (.nx-band-dark la redéfinit)
+	   se recopie dans les variables de la grille, figées sinon sur celles de la page. */
+	.gr-design .gr-row--fond {
+		--np: var(--nx-header-accent); --na: var(--nx-header-accent); --nl: var(--nx-header-accent);
+		--np-rgb: var(--nx-header-accent-rgb); --na-rgb: var(--nx-header-accent-rgb); --nl-rgb: var(--nx-header-accent-rgb);
+		--nt: var(--nx-text); --ntm: var(--nx-text-muted); --nc: var(--nx-surface); --nborder: var(--nx-border);
+		color: var(--nx-text);
+	}
+	.gr-design .gr-row--fond-clair { background: var(--nx-surface); }
 </style>

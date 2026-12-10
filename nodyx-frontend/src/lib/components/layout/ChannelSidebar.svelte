@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { thumb, thumbSrcset } from '$lib/thumb'
 	import { ajusterTaille } from '$lib/actions/ajusterTaille';
 	import { page } from '$app/state';
 	import { tick } from 'svelte';
@@ -264,6 +265,7 @@
 		<div class="nav-section">
 			{#each [
 				{ href: '/canvas',   label: tFn('nav.canvas'),    icon: 'M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z',                                                                                                                                                              show: !!mods.canvas },
+				{ href: '/creations', label: tFn('nav.creations'), icon: 'M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z', show: !!mods.creations },
 				{ href: '/calendar', label: tFn('nav.calendar'),   icon: 'M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z',                                                                                                                                                                                                          show: mods.calendar !== false },
 				{ href: '/polls',    label: tFn('nav.polls'),     icon: 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z',                                                                                          show: mods.polls !== false },
 				{ href: '/tasks',    label: tFn('nav.tasks'),       icon: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4',                                                                                                                                                    show: mods.tasks !== false },
@@ -330,7 +332,7 @@
 								<div class="w-[22px] h-[22px] rounded-full overflow-hidden transition-all duration-200"
 								     style="box-shadow:{m.speaking ? '0 0 0 2px rgba(74,222,128,0.55), 0 0 8px rgba(74,222,128,0.25)' : 'none'}">
 									{#if m.avatar}
-										<img src={m.avatar} alt={m.username} class="w-full h-full object-cover"/>
+										<img src={thumb(m.avatar, 22)} srcset={thumbSrcset(m.avatar, 22)} alt={m.username} class="w-full h-full object-cover"/>
 									{:else}
 										<div class="w-full h-full flex items-center justify-center text-[9px] font-black text-white select-none bg-linear-to-br from-[var(--nx-accent-2-strong)] to-[var(--nx-cyan-deep)]">
 											{m.username.charAt(0).toUpperCase()}
@@ -389,7 +391,7 @@
 		<button type="button" class="user-group" onclick={onOpenStatusModal}>
 			<div class="user-avatar">
 				{#if user.avatar}
-					<img src={user.avatar} alt="" class="w-full h-full object-cover" />
+					<img src={thumb(user.avatar, 40)} srcset={thumbSrcset(user.avatar, 40)} alt="" class="w-full h-full object-cover" />
 				{:else}
 					{user.username.charAt(0).toUpperCase()}
 				{/if}

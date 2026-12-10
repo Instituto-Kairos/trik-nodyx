@@ -8,8 +8,17 @@ import jwt from 'jsonwebtoken'
 
 // ── Mocks ─────────────────────────────────────────────────────────────────────
 
-vi.mock('../config/database', () => ({
-  db: { query: vi.fn() },
+vi.mock('../config/database', () => {
+  // Capítulos (trik): POST/PATCH abrem uma transação. O cliente repassa ao db.query
+  // simulado, exceto BEGIN/COMMIT/ROLLBACK e a regravação dos capítulos.
+  const query = vi.fn()
+  const passthrough = /^(BEGIN|COMMIT|ROLLBACK)$|wiki_chapters/
+  const connect = vi.fn(async () => ({
+    query: (sql: string, ...rest: unknown[]) => passthrough.test(String(sql).trim()) ? Promise.resolve({ rows: [], rowCount: 0 }) : (query as any)(sql, ...rest),
+    release: () => {},
+  }))
+  return {
+  db: { query, connect },
   redis: {
     get:    vi.fn(),
     setex:  vi.fn().mockResolvedValue('OK'),
@@ -25,7 +34,8 @@ vi.mock('../config/database', () => ({
     sadd:     vi.fn().mockResolvedValue(1),
     srem:     vi.fn().mockResolvedValue(1),
   },
-}))
+  }
+})
 
 import { db, redis } from '../config/database'
 import wikiRoutes from '../routes/wiki'
@@ -112,11 +122,42 @@ function restoreRedis() {
 describe('GET /api/v1/wiki', () => {
   beforeEach(() => { vi.resetAllMocks(); restoreRedis() })
 
-  it('requires authentication', async () => {
+  // Depuis le 10/12/2026 : un visiteur sans compte lit le wiki, mais seulement les pages publiques
+  it('un visiteur sans compte ne reçoit que les pages publiques', async () => {
     mockModuleEnabled()
+    vi.mocked(db.query)
+      .mockResolvedValueOnce({ rows: [{ ...FAKE_PAGE, is_public: true }], rowCount: 1 } as any)
+      .mockResolvedValueOnce({ rows: [{ category: 'Documentation' }], rowCount: 1 } as any)
     const app = await buildApp(app => wikiRoutes(app))
     const res = await app.inject({ method: 'GET', url: '/' })
-    expect(res.statusCode).toBe(401)
+    expect(res.statusCode).toBe(200)
+    const [listSql] = vi.mocked(db.query).mock.calls[0]
+    const [catSql]  = vi.mocked(db.query).mock.calls[1]
+    expect(String(listSql)).toMatch(/AND w\.is_public = true/)
+    expect(String(catSql)).toMatch(/is_public = true/)
+  })
+
+  it('un membre connecté voit toutes les pages, publiques ou non', async () => {
+    mockModuleEnabled()
+    vi.mocked(db.query)
+      .mockResolvedValueOnce({ rows: [FAKE_PAGE], rowCount: 1 } as any)
+      .mockResolvedValueOnce({ rows: [], rowCount: 0 } as any)
+    const app = await buildApp(app => wikiRoutes(app))
+    await app.inject({ method: 'GET', url: '/', headers: { Authorization: `Bearer ${MEMBER_TOKEN}` } })
+    const [listSql] = vi.mocked(db.query).mock.calls[0]
+    const [catSql]  = vi.mocked(db.query).mock.calls[1]
+    expect(String(listSql)).not.toMatch(/is_public = true/)
+    expect(String(catSql)).not.toMatch(/is_public = true/)
+  })
+
+  it('un membre banni reste refusé (403), comme avant', async () => {
+    mockModuleEnabled()
+    vi.mocked(redis.exists).mockImplementation((key: string) => Promise.resolve(1))
+    const app = await buildApp(app => wikiRoutes(app))
+    const res = await app.inject({ method: 'GET', url: '/', headers: { Authorization: `Bearer ${MEMBER_TOKEN}` } })
+    expect(res.statusCode).toBe(403)
+    expect(res.json()).toMatchObject({ code: 'BANNED' })
+    expect(vi.mocked(db.query)).not.toHaveBeenCalled()
   })
 
   it('returns 503 when wiki module is disabled', async () => {
@@ -190,11 +231,48 @@ describe('GET /api/v1/wiki', () => {
 describe('GET /api/v1/wiki/:slug', () => {
   beforeEach(() => { vi.resetAllMocks(); restoreRedis() })
 
-  it('requires authentication', async () => {
+  it('un visiteur sans compte lit une page publique', async () => {
     mockModuleEnabled()
+    vi.mocked(db.query)
+      .mockResolvedValueOnce({ rows: [{ ...FAKE_PAGE, is_public: true }], rowCount: 1 } as any)
+      .mockResolvedValueOnce({ rows: [], rowCount: 0 } as any) // capítulos (trik)
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 } as any)
     const app = await buildApp(app => wikiRoutes(app))
-    const res = await app.inject({ method: 'GET', url: '/guide-demarrage-a1b2c3d4' })
-    expect(res.statusCode).toBe(401)
+    const res = await app.inject({ method: 'GET', url: `/${FAKE_PAGE.slug}` })
+    expect(res.statusCode).toBe(200)
+    expect(res.json().title).toBe('Guide de démarrage')
+  })
+
+  it('une page réservée aux membres répond 404 à un visiteur, sans rien révéler ni compter de vue', async () => {
+    mockModuleEnabled()
+    vi.mocked(db.query).mockResolvedValueOnce({ rows: [FAKE_PAGE], rowCount: 1 } as any) // is_public: false
+    const app = await buildApp(app => wikiRoutes(app))
+    const res = await app.inject({ method: 'GET', url: `/${FAKE_PAGE.slug}` })
+    expect(res.statusCode).toBe(404)
+    expect(res.json()).toEqual({ error: 'Page introuvable.', code: 'WIKI_PAGE_NOT_FOUND' })
+    expect(res.body).not.toContain('Guide de démarrage')
+    await new Promise(r => setTimeout(r, 10))
+    expect(vi.mocked(db.query).mock.calls.some(([sql]) => String(sql).includes('views = views + 1'))).toBe(false)
+  })
+
+  it('un membre connecté lit une page réservée aux membres', async () => {
+    mockModuleEnabled()
+    vi.mocked(db.query)
+      .mockResolvedValueOnce({ rows: [FAKE_PAGE], rowCount: 1 } as any)
+      .mockResolvedValueOnce({ rows: [], rowCount: 0 } as any) // capítulos (trik)
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 } as any)
+    const app = await buildApp(app => wikiRoutes(app))
+    const res = await app.inject({ method: 'GET', url: `/${FAKE_PAGE.slug}`, headers: { Authorization: `Bearer ${MEMBER_TOKEN}` } })
+    expect(res.statusCode).toBe(200)
+  })
+
+  it('un membre banni ne lit pas une page réservée (403)', async () => {
+    mockModuleEnabled()
+    vi.mocked(redis.exists).mockImplementation((key: string) => Promise.resolve(1))
+    const app = await buildApp(app => wikiRoutes(app))
+    const res = await app.inject({ method: 'GET', url: `/${FAKE_PAGE.slug}`, headers: { Authorization: `Bearer ${MEMBER_TOKEN}` } })
+    expect(res.statusCode).toBe(403)
+    expect(vi.mocked(db.query)).not.toHaveBeenCalled()
   })
 
   it('returns 404 for unknown slug', async () => {
@@ -206,13 +284,14 @@ describe('GET /api/v1/wiki/:slug', () => {
       headers: { Authorization: `Bearer ${MEMBER_TOKEN}` },
     })
     expect(res.statusCode).toBe(404)
-    expect(res.json()).toMatchObject({ error: 'Page introuvable.' })
+    expect(res.json()).toMatchObject({ error: 'Page introuvable.', code: 'WIKI_PAGE_NOT_FOUND' })
   })
 
   it('returns full page content', async () => {
     mockModuleEnabled()
     vi.mocked(db.query)
       .mockResolvedValueOnce({ rows: [FAKE_PAGE], rowCount: 1 } as any)
+      .mockResolvedValueOnce({ rows: [], rowCount: 0 } as any) // capítulos (trik)
       .mockResolvedValueOnce({ rows: [], rowCount: 0 } as any) // view counter (fire-and-forget)
 
     const app = await buildApp(app => wikiRoutes(app))
@@ -300,6 +379,21 @@ describe('POST /api/v1/wiki', () => {
     })
     expect(res.statusCode).toBe(201)
     expect(res.json().slug).toMatch(/architecture-nodyx-/)
+  })
+
+  it('accepte un résumé et une catégorie vides (null), comme les envoie le formulaire', async () => {
+    mockModuleEnabled()
+    mockRoleAnd('admin', { rows: [{ id: 'new-page-uuid', slug: 'regler-son-micro-ab12cd34' }], rowCount: 1 })
+
+    const app = await buildApp(app => wikiRoutes(app))
+    const res = await app.inject({
+      method: 'POST', url: '/',
+      headers: { 'content-type': 'application/json', Authorization: `Bearer ${ADMIN_TOKEN}` },
+      payload: { title: 'Régler son micro', content: '<p>Baisse le gain.</p>', excerpt: null, category: null, is_public: true },
+    })
+    expect(res.statusCode).toBe(201)
+    const insert = vi.mocked(db.query).mock.calls.find(c => String(c[0]).includes('INSERT INTO wiki_pages'))
+    expect(insert?.[1]?.slice(3, 5)).toEqual([null, null])
   })
 
   it('allows moderator to create a page', async () => {
@@ -418,6 +512,28 @@ describe('PATCH /api/v1/wiki/:slug', () => {
       payload: { title: 'My Updated Title' },
     })
     expect(res.statusCode).toBe(200)
+  })
+
+  it('efface le résumé et la catégorie quand on les vide (null)', async () => {
+    mockModuleEnabled()
+    mockPatch(
+      { rows: [{ id: 'page-uuid-1', author_id: 'other-uuid' }], rowCount: 1 },
+      'admin',
+      { rows: [{ slug: FAKE_PAGE.slug }], rowCount: 1 },
+    )
+
+    const app = await buildApp(app => wikiRoutes(app))
+    const res = await app.inject({
+      method: 'PATCH', url: `/${FAKE_PAGE.slug}`,
+      headers: { 'content-type': 'application/json', Authorization: `Bearer ${ADMIN_TOKEN}` },
+      payload: { excerpt: null, category: null },
+    })
+    expect(res.statusCode).toBe(200)
+    const update = vi.mocked(db.query).mock.calls.find(c => String(c[0]).includes('UPDATE wiki_pages SET'))
+    const sql = String(update?.[0]); const params = update?.[1] as unknown[]
+    const pos = (col: string) => Number(new RegExp(`${col} = \\$(\\d+)`).exec(sql)?.[1]) - 1
+    expect(pos('excerpt')).toBeGreaterThanOrEqual(0)
+    expect([params[pos('excerpt')], params[pos('category')]]).toEqual([null, null])
   })
 
   it('allows admin to edit any page', async () => {

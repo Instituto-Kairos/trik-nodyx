@@ -1,12 +1,14 @@
 <script lang="ts">
+	import { thumb, thumbSrcset } from '$lib/thumb'
+	import { pauseOffscreen } from '$lib/actions/pauseOffscreen'
 	import { overlayScroll } from '$lib/actions/overlayScroll';
 	import { goto } from '$app/navigation';
-	import { t } from '$lib/i18n';
+	import { t, locale } from '$lib/i18n';
 	import { editZone } from '$lib/actions/editZone';
 	import { buildNameStyle, buildAnimClass } from '$lib/nameEffects';
 	import { isDarkTheme } from '$lib/theme';
 	import NodyxVersionBadge from '$lib/components/NodyxVersionBadge.svelte';
-	import type { OnlineMember } from '$lib/socket';
+	import type { OnlineMember, LiveMember } from '$lib/socket';
 
 	const tFn = $derived($t);
 
@@ -37,6 +39,7 @@
 		memberCount,
 		screenSharingUserIds,
 		streamingUserIds,
+		liveMembers = [],
 		nodyxVersion,
 		onShowScreenPreview,
 		onHideScreenPreview,
@@ -55,6 +58,7 @@
 		memberCount: number;
 		screenSharingUserIds: Set<string>;
 		streamingUserIds: Set<string>;
+		liveMembers?: LiveMember[];
 		nodyxVersion: string;
 		onShowScreenPreview: (e: MouseEvent, userId: string | null, username: string, avatar: string | null, side: 'left' | 'right') => void;
 		onHideScreenPreview: () => void;
@@ -63,6 +67,14 @@
 		/** Intercepta o clique num membro offline; retorna true se tratou (ex.: popup do bot Trik). */
 		onOfflineMemberClick?: (e: MouseEvent, member: OfflineMember) => boolean;
 	} = $props();
+
+	// Membres en direct (lot L10) : groupe à part en haut, et retirés des autres groupes (une seule ligne par personne)
+	const liveIds = $derived(new Set(liveMembers.map(m => m.user_id)))
+	const visibleGroups = $derived([...memberGroups.groups.entries()]
+		.map(([g, ms]) => [g, ms.filter(m => !liveIds.has(m.userId))] as [string, OnlineMember[]])
+		.filter(([, ms]) => ms.length > 0))
+	const visibleUngrouped = $derived(memberGroups.ungrouped.filter(m => !liveIds.has(m.userId)))
+	const visibleOffline = $derived(offlineMembers.filter(m => !liveIds.has(m.user_id)))
 
 	// Fond de la sidebar membres : visibilité tout/visiteurs/connectés — pour les
 	// connectés la sidebar est fonctionnelle (liste des membres), un fond trop
@@ -138,7 +150,7 @@
        class:dragging={isDraggingRight}>
 	<div class="nx-zone-img" aria-hidden="true"></div>
 	{#if sidebarBgVisible && sidebarBg?.background_image_url}
-		<img class="members-bg" src={sidebarBg.background_image_url} alt=""
+		<img class="members-bg" src={thumb(sidebarBg.background_image_url, 768)} alt="" decoding="async"
 			style="object-position:{sidebarBg.background_offset_x ?? 50}% {sidebarBg.background_offset_y ?? 50}%; transform-origin:{sidebarBg.background_offset_x ?? 50}% {sidebarBg.background_offset_y ?? 50}%; transform: scale({Math.min(2.5, Math.max(0.4, sidebarBg.background_scale ?? 1))})" />
 		<div class="members-bg-overlay" style="opacity:{sidebarBg.overlay_opacity ?? 0.6}"></div>
 	{/if}
@@ -169,8 +181,39 @@
 	<div class="members-scroll" use:overlayScroll={{ inset: 8 }}>
 		<div class="scroll-inner">
 
+			<!-- ── En direct sur Twitch (lot L10) ──────────────────────────── -->
+			{#if liveMembers.length > 0}
+				<div class="group-label">
+					<span class="w-1.5 h-1.5 rounded-full shrink-0 bg-red-500"></span>
+					<span class="gt">{tFn('members.live')}</span>
+					<span class="gc">{liveMembers.length}</span>
+				</div>
+				{#each liveMembers as live (live.user_id)}
+					<a class="member live-row" href={live.url} target="_blank" rel="noopener noreferrer"
+					   title={live.title || undefined}
+					   aria-label={tFn('members.live_watch', { name: live.username, site: 'twitch.tv' })}>
+						<span class="hover-bar"></span>
+						<div class="avatar-wrap">
+							{#if live.avatar}
+								<img src={thumb(live.avatar, 28)} srcset={thumbSrcset(live.avatar, 28)} alt="" class="avatar object-cover" loading="lazy" decoding="async" />
+							{:else}
+								<div class="avatar avatar--tint" style="background: linear-gradient(135deg, #ef4444, var(--nx-cyan-deep))">{live.username.charAt(0).toUpperCase()}</div>
+							{/if}
+							<span class="status-dot"><span class="w-2 h-2 rounded-full bg-red-500 block animate-pulse"></span></span>
+						</div>
+						<div class="info">
+							<div class="name-row">
+								<span class="name">{live.username}</span>
+								<span class="live-site">twitch.tv</span>
+							</div>
+							<div class="status-text">{live.game || live.title || tFn('members.live_now')}</div>
+						</div>
+					</a>
+				{/each}
+			{/if}
+
 			<!-- ── Grouped by grade ──────────────────────────────────────── -->
-			{#each [...memberGroups.groups.entries()] as [gradeName, members]}
+			{#each visibleGroups as [gradeName, members]}
 				<div class="group-label">
 					<span class="w-1.5 h-1.5 rounded-full shrink-0" style="background: {memberGroups.colors.get(gradeName) ?? '#6b7280'}"></span>
 					<span class="gt">{gradeName}</span>
@@ -191,7 +234,7 @@
 						<span class="hover-bar"></span>
 						<div class="avatar-wrap">
 							{#if member.avatar}
-								<img src={member.avatar} alt="" class="avatar object-cover" />
+								<img src={thumb(member.avatar, 28)} srcset={thumbSrcset(member.avatar, 28)} alt="" class="avatar object-cover" loading="lazy" decoding="async" />
 							{:else}
 								<div class="avatar avatar--tint" style="background: linear-gradient(135deg, {avatarColor}, var(--nx-cyan-deep))">{member.username.charAt(0).toUpperCase()}</div>
 							{/if}
@@ -232,13 +275,13 @@
 			{/each}
 
 			<!-- ── No-grade online members ───────────────────────────────── -->
-			{#if memberGroups.ungrouped.length > 0}
+			{#if visibleUngrouped.length > 0}
 				<div class="group-label">
 					<span class="w-1.5 h-1.5 rounded-full shrink-0 bg-green-400"></span>
 					<span class="gt">{tFn('members.online')}</span>
-					<span class="gc">{memberGroups.ungrouped.length}</span>
+					<span class="gc">{visibleUngrouped.length}</span>
 				</div>
-				{#each memberGroups.ungrouped as member (member.userId)}
+				{#each visibleUngrouped as member (member.userId)}
 					{@const isMe        = member.userId === user?.id}
 					{@const hasStatus   = !!(member.status?.text || member.status?.emoji)}
 					{@const isSharing   = screenSharingUserIds.has(member.userId)}
@@ -252,7 +295,7 @@
 						<span class="hover-bar"></span>
 						<div class="avatar-wrap">
 							{#if member.avatar}
-								<img src={member.avatar} alt="" class="avatar object-cover" />
+								<img src={thumb(member.avatar, 28)} srcset={thumbSrcset(member.avatar, 28)} alt="" class="avatar object-cover" loading="lazy" decoding="async" />
 							{:else}
 								<div class="avatar avatar--tint" style="background: linear-gradient(135deg, var(--nx-accent-2-strong), var(--nx-cyan-deep))">{member.username.charAt(0).toUpperCase()}</div>
 							{/if}
@@ -293,19 +336,19 @@
 			{/if}
 
 			<!-- ── Offline members ───────────────────────────────────────── -->
-			{#if offlineMembers.length > 0}
+			{#if visibleOffline.length > 0}
 				<div class="group-label">
 					<span class="w-1.5 h-1.5 rounded-full shrink-0 bg-gray-700"></span>
 					<span class="gt">{tFn('members.offline')}</span>
-					<span class="gc">{offlineMembers.length}</span>
+					<span class="gc">{visibleOffline.length}</span>
 				</div>
-				{#each offlineMembers.slice(0, 10) as member (member.user_id)}
+				{#each visibleOffline.slice(0, 10) as member (member.user_id)}
 					<button type="button"
 					        class="member offline"
 					        onclick={(e) => { if (!onOfflineMemberClick?.(e, member)) goto(`/users/${member.username}`) }}>
 						<div class="avatar-wrap">
 							{#if member.avatar}
-								<img src={member.avatar} alt="" class="avatar grayscale object-cover" />
+								<img src={thumb(member.avatar, 28)} srcset={thumbSrcset(member.avatar, 28)} alt="" class="avatar grayscale object-cover" loading="lazy" decoding="async" />
 							{:else}
 								<div class="avatar">{member.username.charAt(0).toUpperCase()}</div>
 							{/if}
@@ -318,9 +361,9 @@
 						</div>
 					</button>
 				{/each}
-				{#if offlineMembers.length > 10}
+				{#if visibleOffline.length > 10}
 					<a href="/members" class="flex items-center justify-center gap-1 mx-2 my-1 py-1.5 text-[10px] font-bold uppercase tracking-wider transition-colors text-gray-700 border border-white/5">
-						{tFn('members.see_all')} <span class="text-[9px] text-gray-600">({offlineMembers.length})</span>
+						{tFn('members.see_all')} <span class="text-[9px] text-gray-600">({visibleOffline.length})</span>
 					</a>
 				{/if}
 			{/if}
@@ -329,7 +372,7 @@
 	</div>
 	{:else}
 		<!-- Not logged in — invite card -->
-		<a href="/auth/login" class="guest-members-card" aria-label={tFn('members.guest_aria')}>
+		<a href="/auth/login" class="guest-members-card" use:pauseOffscreen aria-label={tFn('members.guest_aria')}>
 			<!-- Radar animé -->
 			<div class="guest-radar">
 				<div class="guest-radar-ring r1"></div>
@@ -352,7 +395,7 @@
 			<div class="guest-live-row">
 				<span class="guest-live-dot"></span>
 				<span class="guest-live-label">
-					{memberCount > 0 ? tFn('members.guest_count', { count: memberCount }) : tFn('members.guest_active')}
+					{memberCount > 0 ? tFn(new Intl.PluralRules($locale).select(memberCount) === 'one' ? 'members.guest_count_one' : 'members.guest_count', { count: memberCount }) : tFn('members.guest_active')}
 				</span>
 			</div>
 			<p class="guest-tagline">{tFn('members.guest_tagline')}</p>
@@ -420,8 +463,7 @@
 	  text-shadow: 0 1px 4px rgba(0, 0, 0, .85);
 	}
 	.members-c.has-bg .members-header {
-	  background: color-mix(in srgb, var(--nx-surface) 65%, transparent);
-	  backdrop-filter: blur(3px);
+	  background: color-mix(in srgb, var(--nx-surface) 80%, transparent);
 	}
 
 	.members-c.collapsed {
@@ -615,6 +657,8 @@
 	  background: var(--nx-header-accent-soft);
 	}
 
+	.members-c .live-row { text-decoration: none; }
+	.members-c .live-site { margin-left: auto; font-size: 10px; color: var(--nx-text-muted); opacity: .8; }
 	.members-c .member.offline {
 	  opacity: 0.5;
 	}

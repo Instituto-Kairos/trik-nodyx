@@ -11,9 +11,11 @@ import { requireAuth } from '../middleware/auth'
 import { isUsernameTaken } from '../models/usernameHistory'
 import * as UserModel from '../models/user'
 import { toSelfUser } from '../utils/publicUser'
-import { isSmtpConfigured, sendPasswordResetEmail, sendVerificationEmail } from '../services/emailService'
+import { isSmtpConfigured, sendPasswordResetEmail, sendVerificationEmail, sendPasswordChangedEmail } from '../services/emailService'
 import { resolveServerLocale } from '../i18n/serverStrings'
-import { getUserTotp, TOTP_PENDING_TTL } from './totp'
+import { getUserTotp, verifyTotp, TOTP_PENDING_TTL } from './totp'
+import { trackSession, SESSION_TTL, invalidateUserSessions, disconnectLiveSockets, openSession } from '../services/sessions'
+import { closingOf, closeAccount, restoreAccount, consumeRestoreToken, closingResponse, bannedExtras, consumeEraseToken, peekEraseToken, isBanned } from '../services/accountClosure'
 import { getClientIp, estPubliquementRoutable } from '../utils/clientIp'
 import { countActiveMembers } from '../models/memberCount'
 import { setBanMark } from '../services/octoguard/bans'
@@ -46,7 +48,6 @@ async function getDefaultCommunityId(): Promise<string | null> {
   return _defaultCommunityId
 }
 
-export const SESSION_TTL   = 7 * 24 * 60 * 60 // 7 days in seconds
 const RESET_TTL_SEC = 60 * 60           // 1 hour
 const BCRYPT_ROUNDS = 12
 
@@ -98,20 +99,26 @@ async function registerRateLimit(request: FastifyRequest, reply: FastifyReply): 
 // ── Index inversé sessions : user_sessions:<userId> → Set de tokens ──────────
 // Évite le SCAN itératif sur toutes les clés session:* au moment d'un ban/reset.
 
-export async function trackSession(userId: string, token: string): Promise<void> {
-  const indexKey = `user_sessions:${userId}`
-  await redis.sadd(indexKey, token)
-  await redis.expire(indexKey, SESSION_TTL)
-}
+// trackSession et SESSION_TTL vivent dans services/sessions.ts (02/12) ; réexportés ici
+// pour les appelants existants (authenticator.ts).
+export { trackSession }
 
-export async function invalidateUserSessions(userId: string): Promise<void> {
+// invalidateUserSessions et disconnectLiveSockets vivent dans services/sessions.ts
+// (02/12, lot B : le service de fermeture de compte en a besoin) ; réexportés ici.
+export { invalidateUserSessions }
+
+/** Coupe toutes les sessions du membre SAUF celle qu'il utilise (changement de mot de
+ *  passe : « déconnecter mes autres appareils »), connexions en direct comprises.
+ *  Rend le nombre de sessions coupées. */
+export async function revokeOtherSessions(userId: string, keepToken: string): Promise<number> {
   const indexKey = `user_sessions:${userId}`
-  const tokens = await redis.smembers(indexKey)
-  if (tokens.length > 0) {
-    await redis.del(...tokens.map((t: string) => `session:${t}`), indexKey)
-  } else {
-    await redis.del(indexKey)
+  const others = (await redis.smembers(indexKey)).filter((t: string) => t !== keepToken)
+  if (others.length > 0) {
+    await redis.del(...others.map((t: string) => `session:${t}`))
+    await redis.srem(indexKey, ...others)
   }
+  await disconnectLiveSockets(userId, keepToken)
+  return others.length
 }
 
 /** Ce qu'un pseudo ne peut pas contenir : de quoi écrire du HTML, des
@@ -281,13 +288,19 @@ export default async function authRoutes(app: FastifyInstance) {
 
     // OctoGuard welcome (Module 2). Fire-and-forget : ne bloque jamais
     // l'inscription, toute erreur est loggée silencieusement.
+    // Charte des membres active : l'accueil attend la signature (lot 7d-2, CDC §E4j).
     if (process.env.OCTOGUARD_ENABLED === 'true') {
-      // Import dynamique pour éviter de charger octoguard quand désactivé
-      import('../services/octoguard').then(({ runWelcomeFor }) =>
-        runWelcomeFor(user.id, username).catch(err =>
+      void (async () => {
+        try {
+          const { deferWelcomeIfCharter } = await import('../services/charter')
+          if (await deferWelcomeIfCharter(user.id)) return
+          // Import dynamique pour éviter de charger octoguard quand désactivé
+          const { runWelcomeFor } = await import('../services/octoguard')
+          await runWelcomeFor(user.id, username)
+        } catch (err) {
           console.warn('[auth] OctoGuard welcome failed:', err)
-        )
-      ).catch(() => { /* ignore */ })
+        }
+      })()
     }
 
     // Email verification — only when SMTP is configured
@@ -380,7 +393,7 @@ export default async function authRoutes(app: FastifyInstance) {
     // Block banned users — check Redis first (fast), then DB as fallback for pre-existing bans
     const redisBanned = await redis.exists(`banned:${user.id}`)
     if (redisBanned) {
-      return reply.code(403).send({ error: 'You are banned from this community', code: 'BANNED' })
+      return reply.code(403).send({ error: 'You are banned from this community', code: 'BANNED', ...(await bannedExtras(user.id)) })
     }
     const loginCommunityId = await getDefaultCommunityId()
     if (loginCommunityId) {
@@ -393,7 +406,7 @@ export default async function authRoutes(app: FastifyInstance) {
         // temporaire garde son échéance : avant (lot 4a, 08/11/2026), la marque
         // était posée pour toujours et l'exclusion devenait définitive.
         await setBanMark(user.id, banRows[0].expires_at)
-        return reply.code(403).send({ error: 'You are banned from this community', code: 'BANNED' })
+        return reply.code(403).send({ error: 'You are banned from this community', code: 'BANNED', ...(await bannedExtras(user.id)) })
       }
     }
 
@@ -433,6 +446,10 @@ export default async function authRoutes(app: FastifyInstance) {
       )
       return reply.send({ requires_totp: true, totp_pending: pendingId })
     }
+
+    // Compte fermé (lot B) : pas de session ; on propose de le garder (jeton de retour)
+    const closing = await closingOf(user.id)
+    if (closing) return reply.code(409).send(await closingResponse(user.id, closing))
 
     const token = signToken(user.id, user.username)
     await redis.set(`session:${token}`, user.id, 'EX', SESSION_TTL)
@@ -619,10 +636,174 @@ export default async function authRoutes(app: FastifyInstance) {
       [hashedPassword, userId]
     )
 
-    // Invalider toutes les sessions actives de l'utilisateur
+    // Invalider toutes les sessions actives de l'utilisateur, connexions en direct comprises
     await invalidateUserSessions(userId)
+    await disconnectLiveSockets(userId, null)
 
     return reply.send({ message: 'Mot de passe réinitialisé. Tu peux te connecter.' })
+  })
+
+  // ── Changer son mot de passe, connecté (CDC compte, lot A) ─────────────────
+  // POST /api/v1/auth/change-password
+  // Mot de passe actuel obligatoire (un ordinateur resté ouvert ne suffit pas), code 2FA
+  // s'il est activé (D6). « Déconnecter mes autres appareils » coché par défaut côté page :
+  // la session en cours reste ouverte. E-mail d'alerte si l'instance a un SMTP. Sans SMTP,
+  // c'était le SEUL moyen de changer de mot de passe qui manquait (constat du 02/12).
+  app.post('/change-password', {
+    preHandler: [rateLimit, requireAuth, validate({ body: z.object({
+      current_password: z.string().min(1).max(100),
+      new_password:     z.string().min(8).max(100),
+      totp_code:        z.string().max(10).optional(),
+      logout_others:    z.boolean().optional(),
+    }) })],
+  }, async (request, reply) => {
+    const { current_password, new_password, totp_code, logout_others = true } = request.body as {
+      current_password: string; new_password: string; totp_code?: string; logout_others?: boolean
+    }
+    const userId = request.user!.userId
+
+    // Limite propre à ce formulaire : 5 essais / 15 min / membre (deviner le mot de passe
+    // actuel depuis une session volée ne doit pas être gratuit).
+    const rateKey = `pwchange_rate:${userId}`
+    const tries = await redis.incr(rateKey)
+    if (tries === 1) await redis.expire(rateKey, 15 * 60)
+    if (tries > 5) {
+      reply.header('Retry-After', String(15 * 60))
+      return reply.code(429).send({ error: 'Trop d\'essais. Réessaie dans 15 minutes.', code: 'RATE_LIMITED' })
+    }
+
+    const { rows: [user] } = await db.query<{ password: string; email: string; username: string; locale: string | null; is_system: boolean }>(
+      `SELECT password, email, username, locale, is_system FROM users WHERE id = $1`, [userId]
+    )
+    if (!user || user.is_system) return reply.code(403).send({ error: 'Access denied', code: 'FORBIDDEN' })
+
+    if (!(await UserModel.verifyPassword(current_password, user.password))) {
+      return reply.code(400).send({ error: 'Mot de passe actuel incorrect.', code: 'WRONG_CURRENT_PASSWORD' })
+    }
+
+    const { totp_enabled, totp_secret } = await getUserTotp(userId)
+    if (totp_enabled && totp_secret) {
+      if (!totp_code) return reply.code(400).send({ error: 'Code 2FA requis.', code: 'TOTP_REQUIRED' })
+      if (!(await verifyTotp(totp_code.trim(), totp_secret))) {
+        return reply.code(400).send({ error: 'Code 2FA incorrect.', code: 'INVALID_TOTP' })
+      }
+    }
+
+    if (await UserModel.verifyPassword(new_password, user.password)) {
+      return reply.code(400).send({ error: 'Le nouveau mot de passe est identique à l\'actuel.', code: 'SAME_PASSWORD' })
+    }
+
+    const hash = await UserModel.hashPassword(new_password)
+    await db.query(`UPDATE users SET password = $1, updated_at = NOW() WHERE id = $2`, [hash, userId])
+    // Un lien « mot de passe oublié » encore valide ne doit plus pouvoir écraser le nouveau.
+    await db.query(`UPDATE password_resets SET used_at = NOW() WHERE user_id = $1 AND used_at IS NULL`, [userId])
+    await redis.del(rateKey)
+
+    const token = request.headers.authorization!.slice(7)
+    const signedOut = logout_others ? await revokeOtherSessions(userId, token) : 0
+
+    const locale = resolveServerLocale(user.locale, process.env.NODYX_COMMUNITY_LANGUAGE)
+    sendPasswordChangedEmail({ to: user.email, username: user.username, locale }).catch(() => {})
+
+    return reply.send({ ok: true, signed_out: signedOut })
+  })
+
+  // ── Fermer son compte (CDC compte, lot B) ─────────────────────────────────
+  // POST /api/v1/auth/close-account
+  // Mot de passe, et code 2FA s'il est activé (D6). La propriétaire ne peut pas partir tant
+  // que le transfert de propriété n'existe pas (B5). Jour 0 : fermé, 7 jours pour revenir.
+  app.post('/close-account', {
+    preHandler: [rateLimit, requireAuth, validate({ body: z.object({
+      password:  z.string().min(1).max(100),
+      totp_code: z.string().max(10).optional(),
+    }) })],
+  }, async (request, reply) => {
+    const { password, totp_code } = request.body as { password: string; totp_code?: string }
+    const userId = request.user!.userId
+
+    const rateKey = `close_rate:${userId}`
+    const tries = await redis.incr(rateKey)
+    if (tries === 1) await redis.expire(rateKey, 15 * 60)
+    if (tries > 5) {
+      reply.header('Retry-After', String(15 * 60))
+      return reply.code(429).send({ error: 'Trop d\'essais. Réessaie dans 15 minutes.', code: 'RATE_LIMITED' })
+    }
+
+    const { rows: [user] } = await db.query<{ password: string; is_system: boolean }>(
+      `SELECT password, is_system FROM users WHERE id = $1`, [userId]
+    )
+    if (!user || user.is_system) return reply.code(403).send({ error: 'Access denied', code: 'FORBIDDEN' })
+
+    const { rows: owned } = await db.query(`SELECT 1 FROM communities WHERE owner_id = $1 LIMIT 1`, [userId])
+    if (owned.length > 0) {
+      return reply.code(409).send({ error: 'La propriétaire doit d\'abord confier la communauté.', code: 'OWNER_MUST_TRANSFER' })
+    }
+
+    if (!(await UserModel.verifyPassword(password, user.password))) {
+      return reply.code(400).send({ error: 'Mot de passe incorrect.', code: 'WRONG_CURRENT_PASSWORD' })
+    }
+    const { totp_enabled, totp_secret } = await getUserTotp(userId)
+    if (totp_enabled && totp_secret) {
+      if (!totp_code) return reply.code(400).send({ error: 'Code 2FA requis.', code: 'TOTP_REQUIRED' })
+      if (!(await verifyTotp(totp_code.trim(), totp_secret))) {
+        return reply.code(400).send({ error: 'Code 2FA incorrect.', code: 'INVALID_TOTP' })
+      }
+    }
+
+    await redis.del(rateKey)
+    const closing = await closeAccount(userId)
+    return reply.send({ ok: true, scheduled_for: closing.scheduled_for })
+  })
+
+  // ── Garder son compte (retour dans les 7 jours) ────────────────────────────
+  // POST /api/v1/auth/restore-account
+  // Le jeton de retour n'est remis qu'à une porte de connexion, identité prouvée (mot de
+  // passe, et 2FA ou Signet). Un seul usage. Le compte retrouve sa place, une session s'ouvre.
+  app.post('/restore-account', {
+    preHandler: [rateLimit, validate({ body: z.object({ restore_token: z.string().max(100) }) })],
+  }, async (request, reply) => {
+    const { restore_token } = request.body as { restore_token: string }
+    const userId = await consumeRestoreToken(restore_token)
+    if (!userId) return reply.code(400).send({ error: 'Lien expiré. Reconnecte-toi.', code: 'INVALID_TOKEN' })
+    if (!(await restoreAccount(userId))) return reply.code(400).send({ error: 'Ce compte n\'est plus en fermeture.', code: 'NOT_CLOSING' })
+
+    // D8 : un membre banni annule l'effacement mais reste banni : pas de session
+    if (await isBanned(userId)) return reply.send({ ok: true, banned: true })
+
+    const { rows: [u] } = await db.query<{ username: string }>(`SELECT username FROM users WHERE id = $1`, [userId])
+    const token = signToken(userId, u.username)
+    await openSession(userId, token)
+    return reply.send({ ok: true, token })
+  })
+
+  // ── Membre banni : demander l'effacement (D8) ─────────────────────────────
+  // POST /api/v1/auth/close-banned
+  // Le jeton est remis par la connexion, mot de passe vérifié, à un compte banni (il n'a plus
+  // de session). Code 2FA exigé s'il est activé. Mêmes 7 jours que pour tout le monde.
+  app.post('/close-banned', {
+    preHandler: [rateLimit, validate({ body: z.object({
+      erase_token: z.string().max(100),
+      totp_code:   z.string().max(10).optional(),
+    }) })],
+  }, async (request, reply) => {
+    const { erase_token, totp_code } = request.body as { erase_token: string; totp_code?: string }
+    const userId = await peekEraseToken(erase_token)
+    if (!userId) return reply.code(400).send({ error: 'Lien expiré. Reconnecte-toi.', code: 'INVALID_TOKEN' })
+    if (!(await isBanned(userId))) return reply.code(400).send({ error: 'Ce compte n\'est pas banni.', code: 'NOT_BANNED' })
+
+    const { totp_enabled, totp_secret } = await getUserTotp(userId)
+    if (totp_enabled && totp_secret) {
+      if (!totp_code) return reply.code(400).send({ error: 'Code 2FA requis.', code: 'TOTP_REQUIRED' })
+      if (!(await verifyTotp(totp_code.trim(), totp_secret))) {
+        return reply.code(400).send({ error: 'Code 2FA incorrect.', code: 'INVALID_TOTP' })
+      }
+    }
+    // Un seul usage : deux envois simultanés, un seul ferme
+    if ((await consumeEraseToken(erase_token)) !== userId) {
+      return reply.code(400).send({ error: 'Lien expiré. Reconnecte-toi.', code: 'INVALID_TOKEN' })
+    }
+    const closing = await closeAccount(userId)
+    return reply.send({ ok: true, scheduled_for: closing.scheduled_for })
   })
 
   // ── Vérification email ────────────────────────────────────────────────────

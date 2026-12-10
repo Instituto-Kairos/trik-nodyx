@@ -1,6 +1,8 @@
 <script lang="ts">
+	import { sharedJson } from '$lib/homepage/sharedJson'
 	import { replyCount } from '$lib/forumCounts';
 	import { t, locale } from '$lib/i18n'
+	import { thumb, thumbSrcset } from '$lib/thumb'
 
 	const tFn = $derived($t)
 	const loc = $derived($locale)
@@ -32,7 +34,8 @@
 
 	let { config }: Props = $props()
 
-	const limit       = $derived(Math.min(10, Math.max(1, Number(config.limit ?? 5))))
+	// Un nombre illisible (ancienne page, saisie à la main) retombe sur 5 au lieu d'une liste vide
+	const limit       = $derived(Math.min(10, Math.max(1, Math.floor(Number(config.limit ?? 5)) || 5)))
 	const style       = $derived((config.style       as string)  ?? 'list')
 	const categoryId  = $derived((config.category_id as string)  ?? '')
 	const showAvatar  = $derived((config.show_avatar  as boolean) ?? true)
@@ -44,20 +47,18 @@
 	let threads = $state<Thread[]>([])
 	let loading = $state(true)
 
-	// Filtre et limite appliqués côté API : filtrer ici après le LIMIT global
-	// laissait vide toute catégorie absente des 10 derniers fils du forum.
-	// $effect (et non onMount) : le builder relance la requête quand l'admin
-	// change la limite ou la catégorie.
+	// La catégorie se filtre dans le cœur (lot L7) : filtrer ici les 10 derniers sujets du forum
+	// faisait paraître vide une catégorie calme qui avait pourtant des sujets. Le chargement suit
+	// la catégorie et le nombre choisis (dans l'éditeur, ils changent sans recharger la page).
+	// Deux widgets identiques sur l'accueil : un seul appel (sharedJson, par adresse).
+	const url = $derived(`/api/v1/instance/threads/recent?limit=${limit}${categoryId ? `&category=${encodeURIComponent(categoryId)}` : ''}`)
 	$effect(() => {
-		const params = new URLSearchParams({ limit: String(limit) })
-		const cat = categoryId.trim()
-		if (cat) params.set('category', cat)
-
+		const u = url
 		let stale = false
-		fetch(`/api/v1/instance/threads/recent?${params}`)
-			.then(res => res.ok ? res.json() as Promise<{ threads: Thread[] }> : null)
-			.then(data => { if (!stale && data) threads = data.threads })
-			.catch(() => { /* skip */ })
+		loading = true
+		sharedJson<{ threads: Thread[] }>(u)
+			.then(body => { if (!stale) threads = body ? body.threads.slice(0, limit) : [] })
+			.catch(() => { if (!stale) threads = [] })
 			.finally(() => { if (!stale) loading = false })
 		return () => { stale = true }
 	})
@@ -68,7 +69,8 @@
 
 	function timeAgo(dateStr: string): string {
 		const min = (new Date(dateStr).getTime() - Date.now()) / 60000 // négatif = passé
-		const rtf = new Intl.RelativeTimeFormat(loc, { numeric: 'auto', style: 'narrow' })
+		// Style court : « narrow » écrit « -9 h » en français, au lieu de « il y a 9 h »
+		const rtf = new Intl.RelativeTimeFormat(loc, { numeric: 'auto', style: 'short' })
 		if (Math.abs(min) < 60) return rtf.format(Math.round(min), 'minute')
 		const h = min / 60
 		if (Math.abs(h) < 24)   return rtf.format(Math.round(h), 'hour')
@@ -95,7 +97,17 @@
 		</div>
 
 	{:else if threads.length === 0}
-		<div class="rt-empty">{tFn('widgets.no_recent_threads')}</div>
+		<!-- R11 : un bloc vide invite à écrire le premier sujet, jamais une ligne sèche.
+		     La page « nouveau sujet » accepte le nom de la catégorie comme son identifiant. -->
+		<div class="rt-empty">
+			{#if categoryId}
+				<p>{tFn('hpw.threads.empty_category')}</p>
+				<a class="rt-first" href="/forum/{encodeURIComponent(categoryId)}/new">{tFn('hpw.threads.write_first')}</a>
+			{:else}
+				<p>{tFn('hpw.threads.empty_forum')}</p>
+				<a class="rt-first" href="/forum">{tFn('hpw.threads.open_forum')}</a>
+			{/if}
+		</div>
 
 	{:else if style === 'cards'}
 		<div class="rt-cards">
@@ -109,7 +121,7 @@
 						{#if showAvatar}
 							<div class="rt-avatar rt-avatar--sm">
 								{#if t.author_avatar}
-									<img src={t.author_avatar} alt="" />
+									<img src={thumb(t.author_avatar, 20)} srcset={thumbSrcset(t.author_avatar, 20)} alt="" />
 								{:else}
 									<span>{t.author_username.charAt(0).toUpperCase()}</span>
 								{/if}
@@ -147,7 +159,7 @@
 					{#if showAvatar}
 						<div class="rt-avatar">
 							{#if t.last_poster_avatar ?? t.author_avatar}
-								<img src={t.last_poster_avatar ?? t.author_avatar} alt="" />
+								<img src={thumb(t.last_poster_avatar ?? t.author_avatar, 36)} srcset={thumbSrcset(t.last_poster_avatar ?? t.author_avatar, 36)} alt="" />
 							{:else}
 								<span>{(t.last_poster_username ?? t.author_username).charAt(0).toUpperCase()}</span>
 							{/if}
@@ -390,4 +402,7 @@
 		.rt-card-info { flex-basis: 100%; }
 		.rt-info-lead { display: none; }
 	}
+	.rt-empty p { margin: 0 0 12px; }
+	.rt-first { display: inline-flex; align-items: center; min-height: 38px; padding: 0 16px; border-radius: var(--nx-r-controle, 6px); background: var(--np); color: var(--nx-on-accent, #fff); font-weight: 600; text-decoration: none; }
+	.rt-first:hover { background: var(--nx-header-accent-strong, var(--np)); }
 </style>
